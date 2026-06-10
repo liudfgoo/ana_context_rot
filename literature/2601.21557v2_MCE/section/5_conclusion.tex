@@ -1,0 +1,18 @@
+\section{Conclusion and Discussion}
+
+This work presents Meta Context Engineering (MCE), a bi-level optimization framework that advances beyond static context representations and optimization procedures in prior CE methods.
+MCE introduces learnable CE skills, represents context as files and code, employs fully-agentic bi-level optimization, orchestrates dual agents under an evolutionary framework, and co-evolves CE skills and context artifacts.
+Our experiments across five domains demonstrate MCE's consistent superiority.
+MCE achieves 5.6--53.8\% relative improvement over SOTA methods, with a mean gain of 16.9\%. Additionally, MCE exhibits superior context adaptability, efficiency, and transferability, as well as substantial training speedups. These results validate that treating CE as a learnable agentic capability, rather than a fixed workflow with predefined schemas, unlocks a generic design space for optimizing agentic AI systems.
+
+
+\textbf{Limitations.} MCE is particularly advantageous for tasks centered on domain knowledge acquisition and pattern matching, as its learnable skills effectively capture data characteristics and organize domain-specific structures. However, MCE may not offer advantages on reasoning-intensive tasks, as existing manually crafted agentic harnesses (characterized by iterative trials, error correction, and systematic reflection) are already well-suited for such problems. Second, MCE may struggle in scenarios where rollouts involve very long and complex trajectories. Such settings demand fine-grained credit assignment and detailed trajectory analysis, which batch-level fully agentic CE may fail to perform effectively. We note that this limitation stems from the capabilities of the underlying agent model rather than the MCE framework itself; as agentic models continue to improve, this constraint is expected to diminish. 
+We expect MCE to scale better with the advancement of agentic models.
+
+\textbf{Future Work.}
+We identify three meaningful directions for future research.
+First, the agentic skill evolution paradigm extends beyond CE. Prior evolutionary approaches target specific solutions, heuristic code, or search algorithms; MCE instead evolves skills, a higher-order and integrated abstraction essential for general AI. While static skills are well-recognized \citep{anthropics_skills,muratcankoylan_agent_skills_context_engineering}, MCE is among the first to dynamically evolve them, bridging manual skill engineering and autonomous self-improvement. The paradigm of evolutionary skills could generalize to other agentic capabilities and task domains.
+Second, our generator currently uses one-shot inference for consistency with CE baselines. Since MCE stores context as files, an agentic generator that interacts directly with these artifacts could be more effective. Extending MCE to co-evolve context \textit{utilization} skills alongside context \textit{learning} skills is a promising direction.
+Third, progressive disclosure is native to agent skills: agents load skill details into context only when relevant. This enables MCE to compose and scale skills across domains with minimal overhead. Investigating skill transfer across tasks and emergent behaviors from skill composition are interesting open questions.
+
+Taken together, MCE reformulates CE as a learnable agentic capability, unlocking a generic design space for optimizing general AI. We envision agents that not only execute tasks but continuously refine their \textit{learning algorithms and memory architectures}, enabling open-ended evolution.

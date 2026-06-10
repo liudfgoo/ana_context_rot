@@ -1,0 +1,1221 @@
+\documentclass{article}
+
+% Recommended, but optional, packages for figures and better typesetting:
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{booktabs} % for professional tables
+
+% hyperref makes hyperlinks in the resulting PDF.
+% If your build breaks (sometimes temporarily if a hyperlink spans a page)
+% please comment out the following usepackage line and replace
+% \usepackage{icml2026} with \usepackage[nohyperref]{icml2026} above.
+\usepackage{hyperref}
+
+% Attempt to make hyperref and algorithmic work together better:
+\newcommand{\theHalgorithm}{\arabic{algorithm}}
+
+% \usepackage{icml2026/icml2026}
+% \usepackage[preprint]{icml2026/icml2026}
+\usepackage[accepted]{icml2026/icml2026}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{mathtools}
+\usepackage{amsthm}
+
+
+% if you use cleveref..
+\usepackage[capitalize,noabbrev]{cleveref}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% THEOREMS
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{assumption}[theorem]{Assumption}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+% Todonotes is useful during development; simply uncomment the next line
+%    and comment out the line below the next line to turn off comments
+\usepackage[disable,textsize=tiny]{todonotes}
+% \usepackage[textsize=tiny]{todonotes}
+
+%%% BEGIN CUSTOM IMPORTS %%%
+\usepackage{tcolorbox}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xurl}
+\usepackage[T1]{fontenc}
+\usepackage{textcomp}
+\usepackage{bm}
+
+
+\newcommand{\promptcell}[1]{\ttfamily\small #1}
+
+\tcbset{
+  questionstyle/.style={
+    colback=gray!10,
+    colframe=black,
+    fonttitle=\bfseries,
+    title=Prompt,
+    boxrule=0.5mm,
+    rounded corners
+  }
+}
+
+% \newcommand{\adam}[1]{{\color{red}Adam: #1}}
+% \newcommand{\shin}[1]{{\color{blue}Shin: #1}}
+% \newcommand{\han}[1]{{\color{cyan}Han: #1}}
+
+% \renewcommand{\adam}[1]{{}}
+% \renewcommand{\shin}[1]{{}}
+% \renewcommand{\han}[1]{{}}
+
+%%% END CUSTOM IMPORTS %%%
+
+\icmltitlerunning{Fast KV Compaction via Attention Matching}
+
+\begin{document}
+
+\twocolumn[
+  \icmltitle{Fast KV Compaction via Attention Matching} %Fast Latent Context Compaction via Attention Matching
+
+  \icmlsetsymbol{equal}{*}
+
+  \begin{icmlauthorlist}
+    \icmlauthor{Adam Zweiger}{mit}
+    \icmlauthor{Xinghong Fu}{mit}
+    \icmlauthor{Han Guo}{mit}
+    \icmlauthor{Yoon Kim}{mit}
+  \end{icmlauthorlist}
+
+  \icmlaffiliation{mit}{Massachusetts Institute of Technology}
+  \vspace{2mm}
+  \centerline{\url{https://github.com/adamzweiger/compaction}}
+
+  \icmlcorrespondingauthor{Adam Zweiger}{adamz@mit.edu}
+
+  \icmlkeywords{KV Cache Compression, Attention, Long Context}
+
+  \vskip 0.3in
+]
+
+\printAffiliationsAndNotice{}
+
+\begin{abstract}
+Scaling language models to long contexts is often bottlenecked by the size of the key--value (KV) cache. In deployed settings, long contexts are typically managed through \emph{compaction} in token space via summarization. However, summarization can be highly lossy, substantially harming downstream performance. Recent work on Cartridges \citep{eyuboglu2025cartridges} has shown that it is possible to \textit{train} highly compact KV caches in latent space that closely match full-context performance, but at the cost of slow and expensive end-to-end optimization. This work describes an approach for \emph{fast} context compaction in latent space through \textbf{Attention Matching}, which constructs compact keys and values to reproduce attention outputs and preserve attention mass at a per-KV-head level. We show that this formulation naturally decomposes into simple subproblems, some of which admit efficient closed-form solutions. Within this framework, we develop a family of methods that significantly push the Pareto frontier of compaction time versus quality, achieving up to $50\times$ compaction in seconds on some datasets with little quality loss.
+\end{abstract}
+
+\section{Introduction}
+Memory has emerged as a critical bottleneck in modern language models (LMs). As such systems are deployed in increasingly long-horizon settings---reasoning, multi-session dialogue, long-running agentic coding---the question of how to efficiently manage, compact, and retrieve contextual information has become paramount. The field is converging on a consensus: models that can remember more, and remember better, will unlock capabilities that remain out of reach for systems constrained by fixed context windows.
+
+\begin{figure}[t!]
+    \centering
+    \includegraphics[width=\linewidth]{figures/main.pdf}
+    \caption{\textbf{Accuracy vs. Compaction Time Trade-off (Qwen3-4B; QuALITY).}
+    We compare downstream QA accuracy ($n=894$) after compaction, plotted against the average wall-clock time required to compact a context (seconds, log-scale) using a single H100 GPU at a fixed 50$\times$ compaction ratio. Our attention-matching (AM) methods trace a speed--quality tradeoff and form the Pareto frontier, outperforming prior token-selection baselines and exceeding the performance of Cartridges \citep{eyuboglu2025cartridges} while being 2 orders of magnitude faster; additional Cartridges training may further improve its results.}
+    \vspace{-2mm}
+    \label{fig:main}
+\end{figure}
+
+For autoregressive LMs based on the Transformer architecture, the memory bottleneck is specific: the key-value (KV) cache. Models must retain keys and values from all previous tokens, and in long-context settings, the KV cache can reach many gigabytes per request. Existing approaches to KV cache reduction, such as token eviction \citep{zhang2023h2o, li2024snapkv, kim2025kvzip}, token merging \citep{wang2024modeltells, zhang2024cam}, and head sparsification \citep{xiao2024efficient, xiao2025duoattention}, degrade rapidly at high reduction ratios. As a result, real-world systems still rely heavily on summarizing or simply dropping older context~\citep{anthropic2025context, openai2025context}. Effective \emph{context compaction}\footnote{We use ``compaction'' (instead of ``compression'') by analogy to log or memory compaction in systems, where many records are consolidated into a smaller representation that preserves the information needed for future access. {The term ``compaction'' is similarly used by agentic coding tools (e.g., Claude Code, OpenAI Codex) to describe this operation, historically implemented purely via summarization.}}---reducing KV cache size in a single pass while preserving downstream model behavior---remains an important open problem.
+
+Recently, \citet{eyuboglu2025cartridges} propose Cartridges, an approach that can be interpreted as performing context compaction in \emph{latent space}. Cartridges uses prefix-tuning~\citep{li2021prefix} on synthetic ``self-study'' data to \emph{train} a compact KV cache for a given context. This enables compaction ratios as high as $50\times$ on long contexts with minimal performance loss. However, its end-to-end gradient-based optimization strategy can be prohibitively expensive, often requiring several GPU-hours to train a single Cartridge for a given context.
+
+This paper describes a family of methods for fast KV compaction that can achieve Cartridges-level compaction ratios and quality while being orders of magnitude faster. Our approach is based on an \textbf{Attention Matching} objective: rather than training a compact KV cache end-to-end on output likelihoods, we directly optimize for compacted keys and values to reproduce the \textit{attention outputs} and \textit{attention mass} for every KV-head in every layer, matching these on a set of {reference queries}.
+We show that this Attention Matching objective decomposes into simple subroutines that admit {closed-form solutions} that are efficient to compute in practice, allowing us to avoid gradient descent entirely at compaction time. Different design choices within our framework yield a family of methods along the speed–performance frontier. Attention Matching enables compaction  that is orders of magnitude faster than gradient-based optimization (e.g., minutes rather than hours), with little performance degradation at ratios up to $50\times$ (see \cref{fig:main}).
+
+\section{KV Compaction via Attention Matching}
+\label{prelims}
+Consider the problem of compacting $T$ tokens from a context. Let $\bm{K},\bm{V}\in\mathbb{R}^{T\times d}$ denote the corresponding keys and values for a single KV-head, where $d$ is the head dimension. Rotary embeddings are assumed to have already been applied to cached keys.
+
+KV compaction aims to replace $(\bm{K},\bm{V})$ with a shorter cache $(\bm{C}_k,\bm{C}_v)\in\mathbb{R}^{t\times d}$ with $t<T$ such that conditioning on $(\bm{C}_k, \bm{C}_v)$ behaves similarly to conditioning on $(\bm{K},\bm{V})$ for any query $\bm{q}\in\mathbb{R}^{1\times d}$.
+
+A key requirement is compatibility with ordinary KV caching: compaction should remain valid even when the compacted prefix is concatenated with arbitrary uncompacted tokens (e.g., the most recent turn) or with future tokens appended after compaction (e.g., user queries or model continuations). Concretely, for any additional key--value blocks $(\bm{K}_{\text{fixed}},\bm{V}_{\text{fixed}})$, we would ideally like the attention output over the compacted prefix to match that over the original prefix (Figure~\ref{fig:attention-matching}). Writing $S = |\bm{K}_{\text{fixed}}|$ for the number of appended tokens, the denominators below sum over the full concatenated sequence ($T{+}S$ and $t{+}S$ keys, respectively). Written explicitly (omitting the $\sqrt d$ scaling for readability; see Appendix~\ref{app:verbose_equations}), we would like
+\[
+\resizebox{\columnwidth}{!}{$\displaystyle
+\frac{\exp\!\left(\bm{q}\begin{bmatrix}\bm{K}\\\bm{K}_{\text{fixed}}\end{bmatrix}^\top\right)
+      \begin{bmatrix}\bm{V}\\\bm{V}_{\text{fixed}}\end{bmatrix}}
+     {\sum_{j=1}^{T+S}\exp\!\left(\bm{q}\begin{bmatrix}\bm{K}\\\bm{K}_{\text{fixed}}\end{bmatrix}_j^\top\right)}
+\;\approx\;
+\frac{\exp\!\left(\bm{q}\begin{bmatrix}\bm{C}_k\\\bm{K}_{\text{fixed}}\end{bmatrix}^\top\right)
+      \begin{bmatrix}\bm{C}_v\\\bm{V}_{\text{fixed}}\end{bmatrix}}
+     {\sum_{j=1}^{t+S}\exp\!\left(\bm{q}\begin{bmatrix}\bm{C}_k\\\bm{K}_{\text{fixed}}\end{bmatrix}_j^\top\right)}.
+$}
+\]
+
+Directly enforcing this for all possible future $(\bm{K}_{\text{fixed}},\bm{V}_{\text{fixed}})$ is challenging. Instead, we use the fact that attention over concatenated blocks decomposes into a mixture of each block's
+\emph{locally normalized} attention output, weighted by that block's \emph{attention mass}.\footnote{Efficient attention implementations such as FlashAttention~\citep{dao2022fa} and Cascade Inference~\citep{ye2024cascade,juravsky2024hydragen} exploit the same decomposition.} For a key block $\bm{K}$, define
+\[
+\mathrm{Mass}(\bm{q};\bm{K}) \;=\; \sum_{j}\exp\!\left(\bm{q}\bm{K}_j^\top\right).
+\]
+This suggests a sufficient compaction strategy that does not depend on unknown future tokens: over a set of reference  (or ``training'') queries, match (i) the compacted block's local attention output and (ii) its attention mass.
+
+One subtlety is that with $t<T$, exact mass matching using only $\bm{C}_k$ is impossible. For example, for $\bm{q}=\bm{0}$ we have $\mathrm{Mass}(\bm{0};\bm{K})=T$, whereas $\mathrm{Mass}(\bm{0};\bm{C}_k)=t$ for any $\bm{C}_k\in\mathbb{R}^{t\times d}$. We therefore introduce a per-token scalar bias $\bm{\beta}\in\mathbb{R}^{t}$, which multiplicatively reweights the contribution of each retained key to the mass. We later show that these scalar biases arise naturally in Attention Matching.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/attention-matching.png}
+    \caption{\textbf{KV compaction via Attention Matching.} We replace the full KV cache $(\bm{K},\bm{V})$ with a smaller cache $(\bm{C}_k,\bm{C}_v)$ chosen so that attention outputs are approximately preserved when the compacted prefix is concatenated with arbitrary fixed or future tokens $(\bm{K}_{\text{fixed}},\bm{V}_{\text{fixed}})$.}
+    \label{fig:attention-matching}
+\end{figure}
+
+Specifically, we optimize $(\bm{C}_k, \bm{\beta}, \bm{C}_v)$, where $\bm{C}_k,\bm{C}_v\in\mathbb{R}^{t\times d}$ and $\bm{\beta}\in\mathbb{R}^{t}$ so that for all queries $\bm{q}$ of interest,
+\begin{align}
+\frac{\exp\!\left(\bm{q}\bm{K}^\top\right)\bm{V}}{\sum_{j=1}^T\exp\!\left(\bm{q}\bm{K}_j^\top\right)}
+&\approx
+\frac{\exp\!\left(\bm{q}\bm{C}_k^\top+\bm{\beta}\right)\bm{C}_v}{\sum_{j=1}^t\exp\!\left(\bm{q}(\bm{C}_k)_j^\top+\bm{\beta}_j\right)},
+\label{eq:output-match}\\
+\sum_{j=1}^T\exp\!\left(\bm{q}\bm{K}_j^\top\right)
+&\approx
+\sum_{j=1}^t\exp\!\left(\bm{q}(\bm{C}_k)_j^\top+\bm{\beta}_j\right).
+\label{eq:mass-match}
+\end{align}
+Equation~\eqref{eq:output-match} matches the compacted block's local attention output, while Eq.~\eqref{eq:mass-match} matches its attention mass; together, these preserve the block's contribution under concatenation with arbitrary fixed or future tokens (Appendix~\ref{app:mass_preservation}).  In contrast, methods that only drop or merge tokens without biases (e.g., evicting $T-t$ tokens) systematically underestimate the compacted block's contribution during future decoding. 
+
+The scalar biases add negligible memory overhead (an additional factor of $\frac{2d+1}{2d}$) and negligible-to-zero change in attention runtime. They are supported in common attention implementations such as PyTorch SDPA and FlexAttention~\citep{dong2025flexattention}.
+
+Finally, although the compacted cache stores only $t$ KV entries, it retains a \emph{logical length} $T$ so that newly
+appended tokens receive the same position IDs (and thus the same RoPE phases) as they would under the uncompacted prefix.
+We view this as disentangling the cumulative length a cache has \emph{seen} from its physical size.
+
+\vspace{-1mm}
+\section{Methods}
+\vspace{-1mm}
+\label{sec:methods}
+
+We now present a family of methods for constructing $(\bm{C}_k, \bm{\beta}, \bm{C}_v)$. Our approach is defined with respect to a set of \emph{reference queries}
+$\bm{Q}_{\text{ref}} = [\bm{q}_1; \ldots; \bm{q}_n] \in \mathbb{R}^{n \times d}$, which serve as a proxy for the queries the model is likely to produce when attending to the context. 
+
+Jointly optimizing $(\bm{C}_k, \bm{\beta}, \bm{C}_v)$ is computationally difficult and typically requires gradient-based optimization, which we aim to avoid at compaction time. Instead, we first construct the compacted keys $\bm{C}_k$, then compute the bias terms
+$\bm{\beta}$, and finally obtain $\bm{C}_v$, all in closed form.
+
+\subsection{Sampling Reference Queries $\bm{Q}_{\textrm{ref}}$}
+
+We consider two main approaches for constructing $\bm{Q}_{\text{ref}}$.
+
+\vspace{-1mm}
+\paragraph{Repeat-prefill.}
+Following KVzip~\citep{kim2025kvzip}, we construct a sequence
+\[
+  \text{``}\{\mathcal{C}\}\text{ Repeat the previous context. }\{\mathcal{C}\}\text{''}
+\]
+(with the model's chat template applied appropriately), run a prefill pass on this sequence, and extract the query vectors used while the model reconstructs $\mathcal{C}$ (i.e., query activations starting from the instruction through the second $\mathcal{C}$). We found that the simpler variant of running a prefill on $\mathcal{C}$ alone, which we call \texttt{context-prefill} (and used by H2O~\citep{zhang2023h2o}), was cheaper (see Table~\ref{tab:compaction-efficiency}) but performed slightly worse than \texttt{repeat-prefill}.
+
+\paragraph{Self-study.}
+Self-study~\citep{eyuboglu2025cartridges} generates synthetic interactions conditioned on a fixed context $\mathcal{C}$. We use it as a lightweight way to broaden the query distribution: we prompt the model with $\mathcal{C}$ and a small set of fixed prompts (e.g., ``Aggregate all key facts mentioned in the context'') or model-generated conversation-starters. We then sample responses and extract the resulting query vectors. In practice, we run only four prompts (Appendix~\ref{app:ss-details}), with the majority of reference queries coming from \texttt{repeat-prefill}.
+
+These approaches concentrate reference queries on representations the model naturally produces when processing and reasoning about $\mathcal{C}$. Empirically, in Appendix~\ref{app:query-gen}, we observe that \texttt{self-study} yields the best downstream performance; \texttt{context-prefill} and \texttt{repeat-prefill} are nearly as good while being faster. We also find that randomly sampling $\bm{q}_i \sim \mathcal{N}(0, \bm{I}_d)$ (\texttt{random-vectors}) works, though it lags the other approaches.
+
+\paragraph{``On-policy'' queries.}
+Per-layer compaction can induce distribution shift in queries: compacting early layers changes the residual stream seen by later layers, so the queries they produce may differ from those extracted from the unmodified model. To reduce this mismatch, we compact layers sequentially and, for each layer $\ell$, extract $\bm{Q}_{\text{ref}}^\ell$ by running the model with layers $<\ell$ already compacted, then optimize compaction at layer $\ell$ using these on-policy queries. This yields slight but consistent improvements.
+    
+\subsection{Constructing $\bm{\beta}$ and $\bm{C}_v$}
+Before describing how we construct compact keys $\bm{C}_k$, we first explain how we learn $\bm{\beta}$ and $\bm{C}_v$ to satisfy the attention-matching objectives (Eqs.~\ref{eq:output-match}--\ref{eq:mass-match}) given reference queries $\bm{Q}_{\text{ref}} = [\bm{q}_1; \ldots; \bm{q}_n] \in \mathbb{R}^{n \times d}$ and compacted $\bm{C}_k$. (In one of the variants we consider, we alternate between fitting subsets of $\bm{C}_k$ and $\bm{\beta}, \bm{C}_v$.)
+
+\paragraph{Fitting $\bm{\beta}$.}
+Let $\mathbf{m} = [m_1,\dots,m_n]^\top$ be the vector of original attention mass, i.e., 
+\[
+  m_i = \sum_{k=1}^T \exp(\bm{q}_i \bm{K}_k^\top).
+\]
+Parameterizing $w_j = \exp(\bm{\beta}_j) > 0$, we would then like
+\[
+  m_i \approx  \sum_{j=1}^t \exp\bigl(\bm{q}_i (\bm{C}_k)_j^\top + \bm{\beta}_j\bigr) = \sum_{j=1}^t w_j \exp\bigl(\bm{q}_i (\bm{C}_k)_j^\top\bigr).
+\]
+This results in the following optimization problem
+\[
+  \min_{\mathbf{w}:\, w_j \ge 0} \|\bm{A} \mathbf{w} - \mathbf{m}\|_2^2
+\]
+where  $\bm{A}_{ij} = \exp\bigl(\bm{q}_i (\bm{C}_k)_j^\top\bigr)$ and $\mathbf{w} = [w_1, \dots, w_t]^\top$. We solve for this via nonnegative least squares (NNLS; see Appendix~\ref{app:nnls} for implementation details), and then set $\bm{\beta}_j = \log(w_j)$, clamping $w_j$ to a small positive value if needed. Intuitively, $w_j$ represents how many original keys' worth of attention mass the compact key $(\bm{C}_k)_j$ accounts for. 
+
+\paragraph{Fitting $\bm{C}_v$.}
+Recall that the attention-output matching condition for a query $\bm{q}$ is given by
+\[
+  \frac{\exp(\bm{q} \bm{K}^\top) \bm{V}}{\sum_{j=1}^T \exp(\bm{q} \bm{K}_j^\top)}
+  \;\approx\;
+  \left(\frac{\exp\bigl(\bm{q} \bm{C}_k^\top + \bm{\beta}\bigr)}{\sum_{j=1}^t \exp\bigl(\bm{q} (\bm{C}_k)_j^\top + \bm{\beta}_j\bigr)}\right)\bm{C}_v
+\]
+With $\bm{C}_k$ and $\bm{\beta}$ fixed, we can solve for $\bm{C}_v$ with ordinary least squares. For each reference query $\bm{q}_i$ we compute
+\begin{align*}
+  y_i &= \frac{\exp(\bm{q}_i \bm{K}^\top) \bm{V}}{\sum_{j=1}^T \exp(\bm{q}_i \bm{K}_j^\top)} \in \mathbb{R}^{1 \times d},\\
+  x_i &= \frac{\exp\bigl(\bm{q}_i \bm{C}_k^\top + \bm{\beta}\bigr)}
+              {\sum_{j=1}^t \exp\bigl(\bm{q}_i (\bm{C}_k)_j^\top + \bm{\beta}_j\bigr)} \in \mathbb{R}^{1 \times t}.
+\end{align*}
+Stacking into $\bm{Y} = [y_1; \dots; y_n] \in \mathbb{R}^{n \times d}$ and $\bm{X} = [x_1; \dots; x_n]\in \mathbb{R}^{n \times t}$, we solve for $\bm{C}_v$ with
+\begin{align}
+  \bm{C}_v^\star &= \arg\min_{\bm{C}_v} \|\bm{X} \bm{C}_v - \bm{Y}\|_F^2, \label{eq:lsq} \\
+            &= (\bm{X}^\top \bm{X})^{-1} \bm{X}^\top \bm{Y}.
+\end{align}
+In summary, given any set of compacted keys $\bm{C}_k$, simple linear-algebra routines—least squares and nonnegative least squares—allow us to learn $(\bm{\beta}, \bm{C}_v)$ that minimize $\ell_2$ error in the attention mass and attention outputs over the reference queries. Now the main challenge becomes selecting $\bm{C}_k$. 
+
+\subsection{Selecting $\bm{C}_k$}
+We do not have a closed-form solution for constructing $\bm{C}_k$ in general. However we found it empirically effective (and efficient) to restrict $\bm{C}_k$ to be a subset of the original keys, i.e., $\bm{C}_k = \bm{K}_{S,:}$ for some index set $S \subset \{1, \ldots, T\}$ with $|S| = t$. This allows us to avoid iterative gradient-based optimization. We consider two methods for choosing this subset, which have different efficiency-performance tradeoffs.
+
+\paragraph{Highest attention keys.}
+\label{subsec:highestattentionkeys}
+A simple approach in prior work on KV cache eviction/pruning~\citep{zhang2023h2o, li2024snapkv, kim2025kvzip} is to retain keys that receive the most attention. In our setting, we measure this under the reference queries. For each reference query $\bm{q}_i$, we compute attention weights over the original keys:
+\[
+  a_i = \operatorname{softmax}(\bm{q}_i \bm{K}^\top) \in \mathbb{R}^{1 \times T}.
+\]
+We then aggregate these weights across queries via root mean square over $(a_{1,j},\ldots,a_{n,j})$ to obtain a per-key importance score $s_j$. We found RMS to be more robust than mean or max aggregation (Appendix~\ref{app:mean-rms-max}).
+
+\paragraph{Orthogonal matching pursuit (OMP) keys.}
+The method above is a fast and effective heuristic in practice. As a more direct alternative, we can explicitly match the attention mass using orthogonal matching pursuit \citep[OMP;][]{tropp2007signal}, which greedily builds $\bm{C}_k$ and $\bm{\beta}$ to best satisfy Eq.~\ref{eq:mass-match}. 
+
+Define the mass feature matrix $\bm{\Phi} \in \mathbb{R}^{n \times T}$ with $\bm{\Phi}_{ij} = \exp(\bm{q}_i \bm{K}_j^\top)$ and target vector $\mathbf{m}$ with $m_i = \sum_j \bm{\Phi}_{ij}$. We seek a sparse subset $S$ and weights $\mathbf{w} \geq 0$ minimizing $\|\bm{\Phi}_{:,S} \mathbf{w} - \mathbf{m}\|_2^2$. OMP selects $S$ greedily: at each step, it adds the key whose column maximally reduces the residual, then refits $\mathbf{w}$ via NNLS (Algorithm~\ref{alg:omp_keys}). 
+This algorithm directly yields $\bm{\beta} = \log \mathbf{w}$; we then fit $\bm{C}_v$ via least squares as above.
+
+\begin{algorithm}[tb]
+\caption{OMP Key Selection}
+\label{alg:omp_keys}
+\begin{algorithmic}[1]
+\REQUIRE Original keys $\bm{K} \in \mathbb{R}^{T \times d}$, queries $\bm{Q} \in \mathbb{R}^{n \times d}$, budget $t$
+\ENSURE Indices $S$, weights $\mathbf{w}$ (with $\bm{\beta} = \log \mathbf{w}$)
+\STATE $\bm{\Phi}_{ij} \gets \exp(\bm{q}_i \bm{K}_j^\top / \sqrt{d})$ \COMMENT{Mass feature matrix}
+\STATE $m_i \gets \sum_{j=1}^T \bm{\Phi}_{ij}$ \COMMENT{Target mass vector}
+\STATE $\mathbf{r} \gets \mathbf{m}, \quad S \gets \emptyset$
+\FOR{$k = 1$ \TO $t$}
+    \STATE $j^\star \gets \arg\max_{j \notin S}(\mathbf{r}^\top \bm{\Phi}_{:,j})$
+    \STATE $S \gets S \cup \{j^\star\}$
+    \STATE $\mathbf{w} \gets \arg\min_{\mathbf{w} \ge 0} \|\bm{\Phi}_{:,S} \mathbf{w} - \mathbf{m}\|_2^2$ \COMMENT{NNLS}
+    \STATE $\mathbf{r} \gets \mathbf{m} - \bm{\Phi}_{:,S} \mathbf{w}$
+\ENDFOR
+\STATE \textbf{return} $S, \mathbf{w}$
+\end{algorithmic}
+\end{algorithm}
+
+While OMP performs best empirically, it is slower than the other methods: greedy selection with NNLS refitting scales at least linearly in $t$. In practice, selecting multiple keys per step and refitting at intervals reduces compaction time by $4$–$8\times$ with little degradation (Appendix~\ref{app:omp-speedups}).
+
+\subsection{Nonuniform Compaction}
+\label{subsec:nonuniform}
+Different attention heads can exhibit different attention patterns \citep{wu2025retrieval, xiao2025duoattention, bick2025understanding}, suggesting that a fixed compaction ratio across all heads is suboptimal. We say that \textit{uniform} compaction uses the same ratio for every KV-head at every layer, whereas \textit{nonuniform} compaction assigns a potentially different ratio to each head and layer.\footnote{A na\"{i}ve nonuniform cache implementation would pad all heads to the length of the longest KV-head, increasing the effective context length and partially negating compute savings. However, attention kernels that support variable-length sequences (e.g., FlashAttention \citep{dao2024flashattention}) can avoid this overhead by packing per-head KV segments into a flat, variable-length (varlen) representation. With such packing, nonuniform KV caches can achieve the same memory and compute benefits of a uniform cache of the same total size \citep{feng2025adakv, rehg2024kvcompress}.}
+
+To motivate a reusable nonuniform compaction schedule for each model, we first show that attention-head sensitivity is largely input-invariant---although absolute loss varies by example, the relative ranking of head importance remains stable. Figure~\ref{fig:head-curves-qwen} shows the resulting sensitivity curves for Qwen3-4B, averaged over contexts. These rankings also transfer across datasets; the same qualitative pattern appears on LongHealth (Appendix~\ref{app:head-budgets}).
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/head-curves-qwen.pdf}
+    \caption{\textbf{Head sensitivity curves in Qwen3-4B.} We fix all KV heads to a baseline compaction ratio of $0.05\times$ and vary the compaction ratio of a single head. We report the change in loss relative to the baseline (lower is better) as a function of the varied head's compaction ratio. Curves are averaged over $10$ QuALITY articles; shaded regions denote $\pm$1 standard error of the mean across articles. Some heads (e.g., \texttt{L0H0}) are largely insensitive to additional capacity, whereas others (e.g., \texttt{L15H2}) benefit substantially from storing more KV pairs.}
+    \label{fig:head-curves-qwen}
+    \vspace{-2mm}
+\end{figure}
+
+\paragraph{Precomputed head budgets.}
+This stability enables us to precompute, once per model, a nonuniform compaction schedule---a per-head \textit{share} of the total KV budget---that can be reused across contexts and compaction ratios. Concretely, given the per-head sensitivity curves, we solve a discrete resource allocation problem using a standard greedy exchange algorithm (Algorithm~\ref{alg:head_budget_swaps}). Starting from a uniform allocation across heads, we iteratively swap units of KV budget between heads to minimize loss implied by the sensitivity curves. We repeat this process until no swap yields further improvement. This procedure assumes approximate separability across heads: we predict the effect of reallocating budget using single-head sensitivity curves measured with other heads held fixed. 
+
+The resulting schedule is an efficient  model-specific nonuniform allocation procedure that prioritizes capacity for heads most sensitive to compaction. We found this allocation to be robust across instances/datasets, and thus this procedure only needs to be performed once for a given model. A visualization of the learned head budgets is provided in Appendix~\ref{app:head-budgets}. 
+
+\subsection{Chunked Compaction}
+
+To support long contexts, we apply compaction independently to contiguous chunks of the input. Because Attention Matching can select and compact arbitrary token subsets, each chunk can be processed separately and the resulting KV caches concatenated to form a single compacted cache.
+
+We consider two implementations. In \textit{KV-based} chunking, we prefill the full context, slice out the KV states corresponding to each chunk, compact them independently, and merge the compacted chunks. In \textit{text-based} chunking, we instead prefill and compact each chunk in isolation, and then align the resulting keys to their original global positions via a RoPE phase shift before merging. Detailed descriptions of both variants are given in Appendix~\ref{app:chunked-compaction}.
+
+The text-based approach is an approximation because chunks are prefilled without cross-chunk interactions. In practice, we find that KV-based chunking more faithfully preserves model behavior, even when chunks are semantically independent, and therefore use it by default in all experiments, including baselines.
+ 
+\section{Results}
+\label{sec:results}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig4.pdf}
+    \caption{\textbf{Accuracy vs. compaction ratio across methods.} We compare AM-OMP and AM-HighestAttnKeys against Cartridges, summarization, and four prior methods. Evaluations are conducted on QuALITY and LongHealth using Qwen3-4B, Llama3.1-8B, and Gemma3-12B. Attention Matching (AM) consistently outperforms other approaches across compaction ratios, while matching Cartridges’ performance at ultra-high compaction.}
+    \label{fig:fig4}
+\end{figure*}
+
+We evaluate Attention Matching across a range of compaction strategies, measuring downstream quality and compaction efficiency on long-context benchmarks.
+
+\paragraph{Compared Variants.}
+
+We evaluate four representative compaction variants that trade off compaction time and downstream quality by varying how reference queries are obtained and how keys are selected. The variants are ordered by performance:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{AM-OMP:} On-policy $\bm{Q}_{\text{ref}}$ from self-study + repeat-prefill; fit $(\bm{C}_k,\bm{\beta})$ jointly via OMP; fit $\bm{C}_v$ by least squares.
+    \item \textbf{AM-OMP-fast:} Same as AM-OMP, but with OMP speedups ($k=4$ keys selected per iteration, $\tau=2$ iterations between NNLS refits; Appendix~\ref{app:omp-speedups}).
+    \item \textbf{AM-HighestAttnKeys:} On-policy $\bm{Q}_{\text{ref}}$ from self-study + repeat-prefill; select $\bm{C}_k$ by highest attention; fit $\bm{\beta}$ via NNLS; fit $\bm{C}_v$ by least squares.
+    \item \textbf{AM-HighestAttnKeys-fast:} Same as AM-HighestAttnKeys, but with $\bm{Q}_{\text{ref}}$ coming only from repeat-prefill.
+\end{itemize}
+
+With self-study + repeat-prefill, we use at most $50{,}000$ reference queries per KV-head for each context/chunk. Importantly, this does not require a large number of generated tokens: under GQA, each token yields multiple query vectors per KV-head, and the majority of reference queries are obtained via repeat-prefill rather than self-study. On QuALITY, we generate on average approximately $5$k self-study tokens and $7$k repeat-prefill tokens per context.
+
+\paragraph{Baselines.}
+We compare against (i) \textbf{Cartridges}~\citep{eyuboglu2025cartridges}, which performs end-to-end gradient-based optimization of a compact latent KV cache for each context; (ii) baselines based on token pruning using attention scores (H2O~\citep{zhang2023h2o}, SnapKV~\citep{li2024snapkv}, PyramidKV~\citep{cai2025pyramidkv}, KVzip~\citep{kim2025kvzip}) and a token-merging method KVMerger~\citep{wang2024modeltells}, instantiated in our one-shot, question-agnostic setting as described in Appendix~\ref{app:token-eviction-baselines}; and (iii) \textbf{summarization}, which replaces the original context with a shorter textual summary, either produced for the full document or by summarizing chunks and concatenating the summaries (Table~\ref{tab:summarization-prompts}).
+
+\paragraph{Evaluation protocol.}
+
+We evaluate on QuALITY~\citep{pang2022quality}, a long-document comprehension benchmark (5--8k tokens; 15--20 questions per context), and LongHealth~\citep{adams2024longhealth}, a highly information-dense patient-records QA task (60k tokens per context; 100 questions per context, where each context aggregates 5 patients; 4 contexts total). See Appendix~\ref{app:datasets} for a sample context and question.
+
+For each context, we compact once and then answer all associated multiple-choice questions by decoding from the compacted cache. For all methods, we keep the chat template tokens fixed during compaction (e.g., BOS / system-prefix tokens, which can act as attention sinks~\citep{xiao2024efficient}) and re-attach them after compaction. We report the compacted size $t/T$ with respect to the $T$ article tokens, excluding chat-template tokens. While we found our method is robust to compacting these template tokens, we fix them for a fair comparison with baselines. We apply KV-based chunked compaction on LongHealth with $5$ chunks for all methods except for Cartridges.
+
+Our QuALITY evaluation is done over $50$ contexts. Since evaluating Cartridges was computationally expensive, we only evaluate it on Qwen, on a fixed 20-context subset selected a priori; scores on this subset showed little deviation from the full set of 50 (Appendix~\ref{app:datasets}).
+
+\subsection{Main Results}
+\label{subsec:main-results}
+
+We first analyze the trade-off between compaction time and downstream accuracy. Figure~\ref{fig:main} plots this for Qwen3-4B on QuALITY at a fixed $50\times$ ratio. (See Figure~\ref{fig:recon-vs-acc} in the appendix for perplexity results.) Our Attention Matching (AM) methods trace the Pareto frontier and bridge the gap between fast heuristic baselines (e.g., summarization, H2O+, KVzip), which degrade significantly at this ratio, and optimization-heavy methods like Cartridges.
+
+In Figure~\ref{fig:fig4}, we sweep the compaction ratio across $3$ models on QuALITY and LongHealth. We observe that Attention Matching methods consistently outperform token-eviction baselines and summarization, particularly in the high-compaction regime ($20\times$--$100\times$). Performance degrades faster on LongHealth, which is highly information-dense (Appendix~\ref{app:datasets}). Summarization does particularly poorly on this dataset, matching the no-context baseline. KVzip sometimes matches Attention Matching performance, which we attribute to its non-uniform budget outperforming our precomputed budget at certain compaction ratios.
+
+\vspace{-1mm}
+
+\subsection{Generalization to Other Benchmarks}
+\label{subsec:additional-benchmarks}
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.1}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{Method} & \textbf{0\%} & \textbf{1\%} & \textbf{2\%} & \textbf{5\%} & \textbf{10\%} & \textbf{20\%} & \textbf{100\%} \\
+\midrule
+\multicolumn{8}{l}{\textit{Qwen3-4B}} \\
+Baseline (no ctx / orig.) & 0.104 & & & & & & \textbf{0.444} \\
+Summarization & & & & 0.219 & 0.283 & & \\
+H2O+ & & 0.188 & 0.243 & 0.310 & 0.350 & 0.390 & \\
+KVMerger & & 0.171 & 0.215 & 0.260 & 0.303 & 0.356 & \\
+KVzip & & 0.127 & 0.124 & 0.220 & 0.411 & \textbf{0.438} & \\
+AM-HighestAttnKeys & & \textbf{0.338} & \textbf{0.373} & \textbf{0.416} & \textbf{0.428} & 0.435 & \\
+\midrule
+\multicolumn{8}{l}{\textit{Llama-3.1-8B-Instruct}} \\
+Baseline (no ctx / orig.) & 0.105 & & & & & & \textbf{0.456} \\
+Summarization & & & & 0.253 & 0.280 & & \\
+H2O+ & & 0.199 & 0.243 & 0.301 & 0.348 & 0.372 & \\
+KVzip & & 0.102 & 0.104 & 0.168 & 0.347 & 0.422 & \\
+AM-HighestAttnKeys & & \textbf{0.317} & \textbf{0.387} & \textbf{0.436} & \textbf{0.452} & \textbf{0.450} & \\
+\bottomrule
+\end{tabular}%
+}
+\caption{\textbf{QASPER, average token-level F1} ($562$ contexts, $2{,}010$ questions).}
+\label{tab:qasper}
+\vspace{-5mm}
+\end{table}
+
+To test whether Attention Matching generalizes beyond multiple-choice comprehension, we evaluate on QASPER~\citep{dasigi2021qasper}, a free-form generative QA task over NLP papers (token-level F1 over $562$ contexts and $2{,}010$ questions), and LongBench v2~\citep{bai2025longbenchv2}, which spans code repositories, tables, multilingual documents, and long structured contexts. On these benchmarks we additionally compare against KVMerger~\citep{wang2024modeltells}, a token-\emph{merging} baseline that collapses clusters of similar adjacent keys into a single averaged KV pair rather than evicting tokens; we run it in the same one-shot, question-agnostic protocol as our other baselines (Appendix~\ref{app:token-eviction-baselines}). For LongBench v2, absolute accuracy is low for these base models, so we report accuracy on the $47$-context subset the model answers correctly with the full context but incorrectly without it, re-evaluating every method so all numbers are comparable (Appendix~\ref{app:additional-benchmarks-data}). Because the subset is selected on a separate run and we decode with temperature sampling, the $0\%$ (no-context) and $100\%$ (full-context) accuracies on this subset are not exactly $0\%$ and $100\%$. Tables~\ref{tab:qasper} and~\ref{tab:longbenchv2} show that Attention Matching again achieves the strongest performance, retaining most of the full-context score even at $1\%$ cache ($100\times$ compaction), where the baselines collapse toward the no-context score. Appendix~\ref{app:additional-benchmarks} reports further results, including the retrieval-intensive RULER benchmark~\citep{hsieh2024ruler}, where even our fastest variant surpasses KVzip and six methods from the public \texttt{kvpress} leaderboard.
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.1}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{Method} & \textbf{0\%} & \textbf{1\%} & \textbf{2\%} & \textbf{5\%} & \textbf{10\%} & \textbf{20\%} & \textbf{100\%} \\
+\midrule
+Baseline (no ctx / orig.) & 17.0 & & & & & & \textbf{72.3} \\
+Summarization & & & 23.4 & 29.8 & 44.7 & & \\
+H2O+ & & 10.6 & 21.3 & 36.2 & 44.7 & 61.7 & \\
+KVMerger & & 19.2 & 21.3 & 34.0 & 44.7 & 48.9 & \\
+KVzip & & 17.0 & 21.3 & 36.2 & 48.9 & 66.0 & \\
+AM-HighestAttnKeys & & \textbf{61.7} & \textbf{59.6} & \textbf{66.0} & \textbf{70.2} & \textbf{68.1} & \\
+\bottomrule
+\end{tabular}%
+}
+\caption{\textbf{LongBench v2 accuracy (\%)}, Qwen3-4B-Instruct-2507, $47$-context subset (correct with full context, incorrect without; max $97$k, avg $42$k tokens).}
+\label{tab:longbenchv2}
+\vspace{-8mm}
+\end{table}
+
+\vspace{-1mm}
+\subsection{Sliding Window Attention}
+\vspace{-1mm}
+
+The effectiveness of nonuniform compaction schedules gives some insight into why hybrid architectures with \textit{sliding-window attention}~\citep{child2019sparsetransformers, beltagy2020longformer} and only a few global layers can retain much of the performance of full-attention models: even when trained with full attention, many KV-heads naturally specialize to modeling local context, while only a small number of globally attending heads capture the long-range dependencies.
+
+Does this imply that compaction is less effective for these hybrid models? To verify that our improvements still hold on sliding-window models, we evaluate Gemma-3-12B, which has an aggressive 5:1 ratio of sliding-window layers to global layers. We compact only the global-attention layers, leaving the sliding-window layers unchanged. Accordingly, the reported compaction ratios are computed over only the global-attention portion of the KV cache. As shown in Figure~\ref{fig:fig4}, we require only slightly more conservative compaction ratios compared to the two full-attention models.
+
+\vspace{-1mm}
+\subsection{Compaction Efficiency}
+\vspace{-1mm}
+
+We profile the wall-clock compute cost of each component of our method on a 60k-token \textsc{LongHealth} context using Gemma-3-12B (64 full-attention KV heads; head dimension $d_\text{head}{=}256$); see Table~\ref{tab:compaction-efficiency}. All timings are measured on a single H200 GPU. We compute compacted keys and values in FP32 and then cast to BF16 for storage; we do not experiment with quantization in this work.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.05}
+\begin{tabular}{@{}p{0.34\columnwidth}p{0.48\columnwidth}r@{}}
+\toprule
+\textbf{Stage} & \textbf{Method} & \textbf{Time (s)} \\
+\midrule
+& \scalebox{0.97}{context-prefill} & 7 \\
+Query generation & \scalebox{0.97}{repeat-prefill} & 8 \\
+& \scalebox{0.97}{self-study} & 139 \\
+\midrule
+& \scalebox{0.97}{Highest attention} & 3 \\
+Key selection & \scalebox{0.97}{OMP} & 565 \\
+& \scalebox{0.97}{OMP-fast ($k{=}4$, refit interval{=}2)} & 104 \\
+\midrule
+$\bm{\beta}$ fitting & \scalebox{0.97}{NNLS} & 2.2 \\
+Value fitting & \scalebox{0.97}{Least squares} & 1.8 \\
+\bottomrule
+\end{tabular}
+\caption{Wall-clock compaction time breakdown on a 60k-token \textsc{LongHealth} context with Gemma-3-12B on a \textit{single H200 GPU}.}
+\label{tab:compaction-efficiency}
+\vspace{-3mm}
+\end{table}
+
+Query generation dominates runtime in this long-context setting and can likely be substantially optimized. All results here use a single GPU and self-study/repeat-prefill with chunked prefill with chunk size 4096.
+
+Although we only evaluate models up to 12B parameters, we note that KV cache size varies quite little across different size variants of open-source models. For example, for the same sequence length, Qwen3-235B-A22B yields a KV cache only $\sim$30\% larger than Qwen3-4B (96{,}256 vs.\ 73{,}728 elements per token). We therefore expect our compaction efficiency results to scale without much additional cost to much larger mixture-of-experts models commonly used in deployment.
+
+\vspace{-1mm}
+\subsection{Extension: Summarization plus Attention Matching}
+\vspace{-1mm}
+
+While summarization rapidly degrades performance on tasks that require extracting knowledge and reasoning across long contexts (Section~\ref{subsec:main-results}), it may be acceptable in cases where not all prior information needs to be retained (for example, when there exist retrieval or search mechanisms), or for filtering out noise or hallucinations.
+
+In Table~\ref{tab:summarization_plus_am}, we demonstrate that Attention Matching works on top of summarization: applying AM-OMP to summarized text achieves $200\times$ compaction (6340$\rightarrow$31 effective tokens on average) with performance comparable to summarization alone, which in our case provides only $\sim 20\times$ compaction.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.05}
+\begin{tabular}{@{}p{0.45\columnwidth}cc@{}}
+\toprule
+\textbf{Method} & \textbf{Cache Size (\%)} & \textbf{Accuracy (\%)} \\
+\midrule
+\scalebox{0.97}{Full Context} & 100.00 & 71.1 \\
+\scalebox{0.97}{Summarize} & 4.80 & 55.2 \\
+\scalebox{0.97}{Summarize \texttimes{} (0.2\texttimes{} AM-OMP)} & 0.92 & 55.7\\
+\scalebox{0.97}{Summarize \texttimes{} (0.1\texttimes{} AM-OMP)} & 0.46 & 55.0 \\
+\scalebox{0.97}{Summarize \texttimes{} (0.05\texttimes{} AM-OMP)} & 0.21 & 49.2 \\
+\bottomrule
+\end{tabular}
+\caption{{Summarization plus Attention Matching.} Applying AM-OMP on top of a summary enables up to $\sim$200$\times$ total compaction with accuracy comparable to summarization alone.}
+\label{tab:summarization_plus_am}
+\vspace{-5mm}
+\end{table}
+
+\subsection{Ablations}
+
+We've introduced several concepts: post-compaction attention biases, fitted values, nonuniform head budgets, and query-sampling methods. In Figure~\ref{fig:ablations}, we leave out components of our main AM-OMP method and measure loss on reference generations. We see that every component is necessary to achieve the best results, with the least important being the use of self-study and the use of on-policy queries, and the most important being nonuniform head budgets.
+
+We note that omitting attention biases and retaining the original values for selected keys still yields a reasonable approximation. However, refitting $\bm{\beta}$ and $\bm{C}_v$ via (nonnegative) least squares better aligns with our objective of approximating the original cache, adds little overhead, and consistently improves performance.
+
+\section{Related Work}
+
+While some prior works approach KV cache reduction as a per-token online problem—continuously evicting or merging tokens at each decoding step to maintain a fixed state size \citep[e.g.,][]{zhang2023h2o, oren2024tova}—we study compaction as a one-shot operation applied at the moment a context becomes too large. Methods in this setting are able to make globally informed decisions over the full prefix. Moreover, one-shot compaction can be applied repeatedly to maintain a fixed maximum state size, as in Appendix~\ref{app:online-compaction}.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/ablations.pdf}
+    \caption{\textbf{Leave-one-out experiments.} We ablate our main AM-OMP method and measure average log-perplexity of generations decoded from the original cache, since this is lower in variance and well-correlated with downstream performance (Appendix~\ref{app:perplexity}). In ``no biases,'' we first compute OMP as usual and then zero out $\bm{\beta}$, keeping the keys selected by OMP.}
+    \label{fig:ablations}
+    \vspace{-5mm}
+\end{figure}
+
+Token-space approaches to handling long context generally involve combinations of retrieval-augmented generation~\citep{lewis2020rag}, context compaction via summarization or token dropping~\citep{jiang2023llmlingua, li2023compressing,anthropic2025context}, and agentic memory management~\citep{packer2024memgpt, zhang2025recursivelanguagemodels}. These approaches are largely orthogonal to latent-space compaction. While summarization rapidly degrades performance on tasks that require extracting knowledge and reasoning across long contexts (Section~\ref{sec:results}), it may be acceptable in cases where not all prior information needs to be retained (for instance, when there exist retrieval or search mechanisms). The two approaches can be combined with strong performance (Table~\ref{tab:summarization_plus_am}); the most effective memory system may have a mix of retrieval and compaction in both token-space and latent-space.
+
+In addition to the baselines that we evaluate \citep{zhang2023h2o,li2024snapkv,cai2025pyramidkv,kim2025kvzip}, a large body of other work explores token-merging \citep{wang2024modeltells, zhang2024cam, liu2025zsmergezeroshotkvcache, wan2025d2o} and token-eviction \citep{oren2024tova, ge2024model, tang2024quest, chari2025compactor,ancucki2025inferencetime}. The KVPress~\citep{devoto2025expectedattention} repository benchmarks over $20$ such methods; we include the top-performing approach, KVzip~\citep{kim2025kvzip}, as well as the token-merging method KVMerger~\citep{wang2024modeltells}, among our baselines (Appendix~\ref{app:kvmerger}).
+
+One line of prior work explores having models \textit{generate} a set of soft tokens or ``gist'' tokens \citep{bulatov2022rmt,chevalier2023adapting, mu2023gist} that can be used to replace the original cache. These methods require training or finetuning the model to produce such representations, whereas our approach operates as a post-hoc procedure on any pretrained model without modification.
+
+Our work is also related to Lexico~\citep{kim2025lexico}, which compresses keys and values by learning a \textit{universal} dictionary per layer and uses orthogonal matching pursuit (OMP) at inference time to store each per-token key/value vector as a sparse code over the learned atoms. Lexico's objective is $\ell_2$ reconstruction of KV vectors whereas we optimize compacted KV vectors for matching attention behavior. 
+
+DuoAttention~\citep{xiao2025duoattention} proposes that attention heads be split into a small set of \textit{retrieval} heads that use a full-length KV cache, and \textit{streaming} heads that can run with a constant-length cache containing only attention sinks and recent tokens; they learn this partition via gradient optimization over per-head \textit{gates} that blend full vs.\ streaming attention on synthetic data, then binarize the gates for deployment. Our nonuniform compaction shares the insight that heads vary in their sensitivity to KV capacity, but we learn continuous per-head budgets via \textit{sensitivity curves} and compact all heads to varying degrees.
+
+The notion of adding a per-token scalar attention bias was suggested in T5~\citep{raffel2020t5} and ALiBi~\citep{press2022train} as a form of positional encoding. Our method also employs attention biases, but for a different purpose: to correct for the attention mass received by the compacted cache.
+
+\section{Discussion}
+
+Disentangling logical KV length from physical cache size yields a practical primitive operation: KV compaction, which can be invoked on arbitrary portions of context whenever a sequence grows too large. Attention Matching is a natural paradigm for KV compaction because it approximately preserves the two ingredients that determine a block's contribution under concatenation---attention outputs and attention mass. Moreover, Attention Matching enables efficient algorithms for finding compact keys and values.
+
+Our work still has several limitations. For one, while our approach is orders of magnitude faster than end-to-end gradient-based methods (i.e., Cartridges), our unoptimized OMP + self-study variants still required several minutes for compaction. And while our approach outperforms Cartridges in terms of accuracy at $50\times$ compaction rates, Cartridges outperforms our approach at more extreme ($100\times$) compaction rates on some benchmarks (LongHealth). We attribute this to the fact that gradient-based optimization can search over a wider space of compact representations—in particular, it is not restricted to optimizing intermediate attention outputs or selecting keys from the original cache—which becomes increasingly important as the compaction budget shrinks.
+
+\paragraph{Future work.}
+Beyond speeding up query-generation or OMP-style selection, a promising direction is to move away from subset selection for $\bm{C}_k$ (e.g., directly optimizing compact keys). Another interesting direction is architectures or training procedures that support compaction as a simple primitive, or explicitly operate over a fixed set of keys and values. %\citep linear attention deltanet? feels related
+
+Integrating KV compaction into inference engines (e.g., RadixAttention-style prefix caching, varlen KV packing, and disaggregated compaction; Appendix~\ref{app:disagg-compaction}) and combining token-space retrieval/summarization with latent-space compaction are important systems directions that still require significant effort.
+
+Finally, while our experiments focus on one-shot compaction of a fixed context, the problem of maintaining memory over long-horizon interactions is another very natural setting for KV compaction. A promising application is \emph{online compaction}, where we compact the KV cache mid-trajectory to support arbitrarily long-horizon generation under a fixed physical memory budget. Appendix~\ref{app:online-compaction} provides a preliminary result showing that repeated context compaction via Attention Matching preserves reasoning performance on AIME. This is especially promising for long-horizon agentic settings such as coding agents, where tool call outputs and execution traces can take up a significant amount of context. Online latent compaction could be a principled alternative or complement to turn-dropping and summarization.
+
+\section{Conclusion}
+We study Attention Matching as an objective for fast latent-space compaction. Our methods significantly improve the Pareto frontier of compaction cost versus quality.
+
+\section*{Acknowledgements}
+We would like to thank Ani Nrusimha, Alicia Li, Sabri Eyuboglu, Zifan Wang, Jyo Pari, Oliver Sieberling, and Tarushii Goel for their valuable discussions and feedback. This work was supported by the National Science Foundation under CAREER Award No. 2441872, MIT-IBM Watson AI Lab, and the Prof. JCR Licklider Endowed UROP Fund for MIT UROP research.
+
+\bibliography{references}
+\bibliographystyle{icml2026/icml2026}
+
+\newpage
+\appendix
+\onecolumn
+
+\section{Attention Matching Details}
+\label{app:verbose_equations}
+
+This appendix restates the attention-matching objectives from Section~\ref{prelims} in more detail.
+
+\subsection{Notation}
+Fix a single layer and KV-head with head dimension $d$. Let the original keys and values be
+\[
+\bm{K} \in \mathbb{R}^{T \times d}, \qquad \bm{V} \in \mathbb{R}^{T \times d},
+\]
+and let the compacted keys, values, and per-token bias be
+\[
+\bm{C}_k \in \mathbb{R}^{t \times d}, \qquad \bm{C}_v \in \mathbb{R}^{t \times d}, \qquad \bm{\beta} \in \mathbb{R}^{t}.
+\]
+Let $\bm{Q}_{\text{ref}} \in \mathbb{R}^{n \times d}$ denote the reference query matrix whose $i$th row is $\bm{q}_i$.
+
+\paragraph{Attention operators.}
+For any key/value block $(\bm{K},\bm{V})$ and query $\bm{q}$, define the scaled logits
+\[
+\ell(\bm{q};\bm{K})=\tfrac{1}{\sqrt d} \bm{q}\bm{K}^\top
+\]
+and the unnormalized mass
+\[
+\mathrm{Mass}(\bm{q};\bm{K}) \;=\; \sum_j \exp(\ell(\bm{q};\bm{K})_j).
+\]
+Define the locally normalized attention output
+\[
+\mathrm{Attn}(\bm{q};\bm{K},\bm{V}) \;=\; \frac{\exp(\ell(\bm{q};\bm{K}))\,\bm{V}}{\mathrm{Mass}(\bm{q};\bm{K})}.
+\]
+
+For compacted parameters $(\bm{C}_k,\bm{\beta},\bm{C}_v)$ we use
+\[
+\ell(\bm{q};\bm{C}_k,\bm{\beta})=\tfrac{1}{\sqrt d}\bm{q}\bm{C}_k^\top+\bm{\beta},\quad
+\mathrm{Mass}(\bm{q};\bm{C}_k,\bm{\beta})=\sum_j\exp(\ell(\bm{q};\bm{C}_k,\bm{\beta})_j),
+\]
+and
+\[
+\mathrm{Attn}(\bm{q};\bm{C}_k,\bm{\beta},\bm{C}_v)=\frac{\exp(\ell(\bm{q};\bm{C}_k,\bm{\beta}))\,\bm{C}_v}{\mathrm{Mass}(\bm{q};\bm{C}_k,\bm{\beta})}.
+\]
+
+\subsection{Mass-preserving Attention Matching}
+\label{app:mass_preservation}
+
+We justify replacing attention over $[\bm{K};\bm{K}_{\text{fixed}}]$ with the two objectives
+\eqref{eq:output-match}--\eqref{eq:mass-match}. However, we observe that attention over 2 subsets of indices
+decomposes into a mixture whose weights are determined by \emph{unnormalized attention mass}.
+
+Let $(\bm{K},\bm{V})$ be the block we compact and $(\bm{K}_{\text{fixed}},\bm{V}_{\text{fixed}})$ be any other block
+(e.g., chat-template tokens and/or future tokens). For any query $\bm{q}$,
+\begin{equation}
+\begin{aligned}
+\mathrm{Attn}\!\left(
+\bm{q};\!\begin{bmatrix}\bm{K}\\\bm{K}_{\text{fixed}}\end{bmatrix},
+\begin{bmatrix}\bm{V}\\\bm{V}_{\text{fixed}}\end{bmatrix}
+\right)
+&=
+\frac{\mathrm{Mass}(\bm{q};\bm{K})}{\mathrm{Mass}(\bm{q};\bm{K})+\mathrm{Mass}(\bm{q};\bm{K}_{\text{fixed}})}\,\mathrm{Attn}(\bm{q};\bm{K},\bm{V})\\
+&\quad+
+\frac{\mathrm{Mass}(\bm{q};\bm{K}_{\text{fixed}})}{\mathrm{Mass}(\bm{q};\bm{K})+\mathrm{Mass}(\bm{q};\bm{K}_{\text{fixed}})}\,\mathrm{Attn}(\bm{q};\bm{K}_{\text{fixed}},\bm{V}_{\text{fixed}}).
+\end{aligned}
+\label{eq:concat_mixture}
+\end{equation}
+
+Now suppose we replace $(\bm{K},\bm{V})$ by compact parameters $(\bm{C}_k,\bm{\beta},\bm{C}_v)$.
+If for queries of interest we ensure
+\[
+\mathrm{Attn}(\bm{q};\bm{K},\bm{V})\approx \mathrm{Attn}(\bm{q};\bm{C}_k,\bm{\beta},\bm{C}_v)
+\quad\text{and}\quad
+\mathrm{Mass}(\bm{q};\bm{K})\approx \mathrm{Mass}(\bm{q};\bm{C}_k,\bm{\beta}),
+\]
+then the mixture identity \eqref{eq:concat_mixture} implies that the full attention output is preserved
+even when \emph{arbitrary} $\bm{K}_{\text{fixed}},\bm{V}_{\text{fixed}}$ are appended later, because both mixture weights
+and the compacted-block contribution match. This means we can use objectives \eqref{eq:output-match}--\eqref{eq:mass-match} to do one-shot compaction without knowing future keys/values.
+
+\paragraph{Why biases matter.}
+If $\bm{C}_k$ is chosen as a subset of $\bm{K}$ and we do not use attention biases, then
+$\mathrm{Mass}(\bm{q};\bm{C}_k)\le \mathrm{Mass}(\bm{q};\bm{K})$ for every $\bm{q}$, so the compacted block systematically receives
+too little global weight in \eqref{eq:concat_mixture}. A bias $\bm{\beta}$ introduces multiplicative weights
+$\exp(\bm{\beta}_j)$ so that each retained key can represent the mass of many removed keys, making mass matching feasible. Furthermore, even if $\bm{C}_k$ is not chosen as a subset of $\bm{K}$, there are cases where the bias is necessary to match attention mass, such as $\bm{q}=\mathbf{0}$, which requires matching $T$ vs $t$. For these reasons, introducing attention biases after compaction is very natural.
+
+\paragraph{Stable computation.}
+In implementation, we evaluate $\mathrm{Mass}$ and $\mathrm{Attn}$ using the standard per-query max-shift for numerical stability. For logits $\ell$ with $s=\max_j \ell_j$, we compute
+$\sum_j \exp(\ell_j)=\exp(s)\sum_j \exp(\ell_j-s)$ and similarly for the numerator of $\mathrm{Attn}$. This does not change any of the identities above. For OMP key selection, we operate on shifted features $\exp(\ell-s)$ and shifted targets $\sum_j\exp(\ell-s)$.
+
+\clearpage
+
+\section{Experimental Details}
+\label{app:experimental-details}
+\subsection{Models}
+
+We evaluate \texttt{Qwen3-4B}~\citep{yang2025qwen3}, \texttt{Llama-3.1-8B-Instruct}~\citep{grattafiori2024llama3}, and \texttt{Gemma-3-12b-it}~\citep{gemmateam2025gemma3}. We use a maximum generation length of $2048$ tokens and each model's default decoding settings (temperature, top-$k$, and top-$p$). For long-context benchmarks (LongHealth), we use the \texttt{Qwen3-4B-Instruct-2507} variant instead of \texttt{Qwen3-4B} because it has a longer native sequence length.
+
+\subsection{Datasets}
+\label{app:datasets}
+Our default evaluation dataset is \textbf{QuALITY}~\citep{pang2022quality}, a question-answering dataset testing comprehension of $5$-$8$k-token passages. For our evaluations, we first compact the article context and then evaluate performance on the resulting QA task by batched decoding over the associated questions. We believe that pairing each article with many comprehension-focused multiple-choice questions makes QuALITY a controlled and informative benchmark for compaction.
+
+We evaluate performance over the first $50$ articles in the validation set ($894$ questions). Due to the computational cost of Cartridges ($\sim$5 hours per context), we only evaluate it on Qwen3-4B, on the first $20$ articles ($357$ questions). Original-cache accuracy on this subset (75.0\%) exceeds that of the full set (71.1\%).
+
+We evaluate chunked compaction on \textbf{LongHealth}~\citep{adams2024longhealth} by concatenating $5$ patient records per context. This yields $4$ contexts of roughly $60$k tokens each, with $100$ multiple-choice questions per context. We compact each context in $5$ chunks before evaluating QA performance. While \citet{eyuboglu2025cartridges} concatenate $10$ patient records, we found that our evaluated base models' performance degraded beyond $\sim$100k tokens, which we attribute to limitations in long-context extrapolation of the model rather than the compaction procedure. In contrast, Cartridges optimizes a single latent representation across chunks and is thus not sensitive to long-context brittleness in the base model.
+
+We show an example context snippet and question below for QuALITY and LongHealth. These tasks can involve heavy information-extraction and reasoning across the long context, making them an ideal and difficult testbed for compaction.
+
+\begin{tcolorbox}[questionstyle, title=\texttt{QuALITY}]
+\textbf{Context (excerpt):}
+
+THE GIRL IN HIS MIND By ROBERT F. YOUNG \\ 
+Transcriber's Note: This etext was produced from Worlds of Tomorrow April 1963 \\ 
+Extensive research did not uncover any evidence that the U.S. copyright on this publication was renewed. \\ 
+Every man's mind is a universe with countless places in which he can hide—even from himself! \\
+...
+(5-8k token article)
+\\ \\
+\textbf{Sample Question: }
+
+Why does Deirdre get so upset when Blake Past suggests she go to prom with the young man? \\
+A) Because Blake is trying to guilt Deirdre into going with the young man by telling her that it'll ease her conscience. \\
+B) Because Deirdre has fallen in love with Blake, despite his age, and wants him to take her to the prom. \\
+C) Because Blake is acting like he's her father, which is a sensitive topic for Deirdre because she lost her real parents. \\
+D) Because the young man gave up his right arm in order to afford tickets to the prom, and this disgusts Deirdre.
+\end{tcolorbox}
+
+
+\begin{tcolorbox}[questionstyle, title=\texttt{LongHealth}]
+\textbf{Context (excerpt):}
+
+Dear colleague, \\
+We wish to provide an update regarding Mrs. Anna Sample, born on 01.01.1970. She was admitted to our clinic from 01/01/2017 to 01/02/2017. \\
+Diagnosis: Diffuse large B-cell lymphoma of germinal center type; ID 01/2017 \\
+-   Ann-Arbor: Stage IV \\
+-   R-IPI: 2 (LDH, stage) \\
+-   CNS-IPI: 2 \\
+-   Histology: Aggressive B-NHL (DLBCL, NOS); no evidence of t(14;18)     translocation. Ki-67 at 40\%. Positive reaction to MUM1, numerous   CD68-positive macrophages. Negative reaction to ALK1 and TdT. \\
+-   cMRI: Chronic inflammatory lesions suggestive of Multiple Sclerosis (MS) \\
+-   CSF: no evidence of malignancy \\
+-   Bone marrow aspiration: no infiltration from the pre-existing  lymphoma. \\
+Current treatment: \\
+Initiated R-Pola-CHP regimen q21 \\
+-   Polatuzumab vedotin: 1.8mg/kg on Day 1. \\
+...
+(10-12k tokens per patient; 5 patients)
+\\ \\
+\textbf{Sample Question: }
+
+Mrs. Sample received multiple radiologic examinations. In which order did she receive them? \\
+A) MR spine > MR Head > CT Thoracic Spine > CT Whole Body \\
+B) MR Brain > MR thoracic/lumbar spine > CT chest/abdomen/pelvis > CT Thoracic Spine > CT Thoracic Spine > CT chest/abdomen/pelvis > Abdominal ultrasound > MR Spine > Whole-body PET/CT > Liver MRI \\
+C) MR cervical spine > MR Head > CT Whole Body > CT Thoracic Spine \\
+D) MR Brain > CT Thoracic Spine > MR cervical spine > CT Whole Body \\
+E) CT Thoracic Spine > CT Whole Body > MR cervical spine > MR Head
+\end{tcolorbox}
+
+\paragraph{Additional benchmarks.}
+\label{app:additional-benchmarks-data}
+To test generalization beyond multiple-choice comprehension, we additionally evaluate on three benchmarks spanning generative QA, retrieval-intensive tasks, and diverse real-world domains. We follow the same one-shot protocol as above (compact the context once, then evaluate all associated queries), keeping chat-template tokens fixed.
+
+\textbf{QASPER}~\citep{dasigi2021qasper} is a free-form question-answering dataset over NLP research papers, where answers are short generated spans rather than multiple-choice options. We report token-level F1 against the reference answers over $562$ paper contexts and $2{,}010$ questions, evaluating Qwen3-4B and Llama-3.1-8B-Instruct. This tests whether compaction preserves precise extractable information under generative decoding, not just answer selection.
+
+\textbf{RULER}~\citep{hsieh2024ruler} is a synthetic suite of needle-in-a-haystack, multi-hop tracing, and aggregation tasks that stress long-context retrieval. We evaluate over the $6{,}500$ RULER tasks packaged in \texttt{kvpress}~\citep{devoto2025expectedattention} on Qwen3-4B and Llama-3.1-8B-Instruct. For Llama-3.1-8B-Instruct we additionally report numbers for AdaKV, SnapKV, Finch, KeyDiff, TOVA, and PyramidKV taken directly from the public \texttt{kvpress} leaderboard, alongside our own runs of KVzip (the prior state of the art on this benchmark). For RULER we use only the \texttt{AM-HighestAttnKeys-fast} variant (repeat-prefill queries, no self-study or OMP), so these numbers reflect our fastest, not our strongest, configuration.
+
+\textbf{LongBench v2}~\citep{bai2025longbenchv2} covers code repositories, tables, multilingual documents, and long structured contexts. Because the base models we use achieve low absolute accuracy on the full benchmark (making method differences hard to resolve), we first run the full-context and no-context baselines on the full set, then restrict evaluation to the $47$ contexts (max $97$k tokens; average $42$k tokens) that the model answers correctly with the full context but incorrectly without it. This concentrates the evaluation on questions where the context is decisive so differences between methods are easier to resolve; we re-evaluate every method (including \texttt{no ctx} and \texttt{original}) on this subset, so all reported numbers are directly comparable within the table. We evaluate Qwen3-4B-Instruct-2507 on this subset.
+
+\subsection{Baselines}
+
+\paragraph{Cartridges.} 
+We run experiments using the Cartridges repository \citep{eyuboglu2025cartridges}. For each QuALITY article, we synthesize $32{,}768$ self-study samples (25--30M tokens) using the default settings and train for $1$ epoch with the default learning rate ($2\times10^{-2}$). We replicate the same order of magnitude of training compute for a fair comparison (Table~\ref{tab:cartridges_replication}). We use the same evaluation setup as in our other experiments. Optimizing training or using  more diverse self-study samples may greatly speed up results; we use the default settings provided in the open-source repository.
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{lccc}
+\toprule
+\textbf{Dataset} & \textbf{Context} & \textbf{Self-Study Tokens} & \textbf{H100-hours} \\
+\midrule
+LongHealth-5              & 60k  & 100--150M & $\sim\!15$ \\
+Quality                 & 7k   & 25--30M   & $\sim\!5$  \\
+LongHealth-10 (Original) & 120k & 300M      & -   \\
+\bottomrule
+\end{tabular}
+\caption{\textbf{Training compute for Cartridges.} We sample approximately the same number of self-study tokens per context token as in the original Cartridges implementation.}
+\label{tab:cartridges_replication}
+\end{table}
+
+\paragraph{H2O, SnapKV, PyramidKV, and KVzip.}
+\label{app:token-eviction-baselines}
+We evaluate H2O, SnapKV, PyramidKV, and KVzip \citep{zhang2023h2o,li2024snapkv,cai2025pyramidkv,kim2025kvzip}. These methods select a subset of keys based on highest attention scores under a chosen set of queries.
+
+H2O was originally proposed as an online eviction policy; here we use its one-shot compaction analogue, which we term \textbf{H2O+}. Concretely, during context prefill we collect all queries for each KV-head position and then select the top-$k$ tokens per head by attention score, rather than evicting tokens sequentially based on only partial query sets. Moreover, because we compact only the content portion of the context—keeping chat-template tokens and the question portion fixed—we do not explicitly retain all recent tokens as in the original paper. Finally, we use the GQA variant of this method (and of the methods below): instead of duplicating KV heads before compaction (as some implementations do), we aggregate queries from all query heads that attend to a given KV head into a shared query set for that KV head.
+
+SnapKV and PyramidKV are question-aware in their original form (they compact after observing the downstream question). To make them question-agnostic and comparable to our setting, we instead generate a single mock question via self-study and use it to construct the query set used for key scoring. We use max-pooling with a kernel-size of $7$, consistent with original hyperparameters.
+
+\paragraph{KVMerger.}
+\label{app:kvmerger}
+KVMerger~\citep{wang2024modeltells} is a token-\emph{merging} method rather than a token-eviction method: it groups consecutive keys whose cosine similarity exceeds a threshold into clusters, then merges each cluster into a single representative KV pair via a Gaussian-kernel weighted average of its values (anchored at the highest-attention token in the cluster). This contrasts with Attention Matching, which globally subsets keys across the entire prefix and then refits the retained values and per-token biases to approximate the attention contribution of the \emph{unchosen} keys, rather than locally averaging adjacent tokens. We use the authors' default similarity threshold and Gaussian kernel width, and apply the same one-shot, question-agnostic protocol (repeat-prefill query set, fixed chat-template tokens) used for the other baselines so that the reported compaction ratio is comparable.
+
+Table~\ref{tab:baseline-design} summarizes the design choices for each baseline.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Method} & \textbf{Queries} & \textbf{Key selection} & $\boldsymbol{\bm{\beta}}$ & \textbf{Values} & \textbf{Nonuniform} \\
+\midrule
+H2O+ & context-prefill & HighestAttnKeys & none & direct & none \\
+SnapKV (agnostic) & mock-question & HighestAttnKeys & none & direct & none \\
+PyramidKV (agnostic) & mock-question & HighestAttnKeys & none & direct & linearly decreasing \\
+KVzip-uniform & repeat-prefill & HighestAttnKeys & none & direct & none \\
+KVzip & repeat-prefill & GlobalHighestAttnKeys & none & direct & global top-$k$ \\
+KVMerger & none & cosine-similarity merge & none & merged & none \\
+\bottomrule
+\end{tabular}
+\caption{\textbf{Baseline configurations.} ``Mock-question'' denotes a single synthetic question generated via self-study to instantiate originally question-aware methods in a question-agnostic setting. ``Direct'' values indicate that retained keys keep their original values (i.e., no value fitting with least squares); ``merged'' values denote Gaussian-kernel weighted averaging of clustered tokens (KVMerger).}
+\label{tab:baseline-design}
+\end{table}
+
+\paragraph{DuoAttention.}
+
+For Llama-3.1-8B-Instruct, we additionally attempted to compare against DuoAttention \citep{xiao2025duoattention}, which supports this model. We implement DuoAttention by partitioning heads into \emph{streaming} and \emph{retrieval} heads: for streaming heads we evict the article portion of the KV cache, while for retrieval heads we retain the full KV cache. The overall compaction ratio determines the fraction of heads assigned to each category. However, at the compaction ratios we evaluated (retaining up to $0.2\times$ the original cache), DuoAttention performed poorly, so we omit it from the main figure.
+
+\paragraph{Summarization.}
+As a baseline, we summarize the article text and use the summary in place of the original article for downstream evaluation. We evaluate several prompt variants shown in Table~\ref{tab:summarization-prompts}.
+
+\begin{table}[h]
+\centering
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+\textbf{Name} & \textbf{Prompt} \\
+\midrule
+\texttt{summarize} &
+\promptcell{Summarize the following text:\par\{article\_text\}\par Summary:} \\
+\texttt{summarize\_indepth} &
+\promptcell{Summarize the following text in depth:\par\{article\_text\}\par Summary:} \\
+\texttt{summarize\_keypoints\_questions} &
+\promptcell{Summarize the following text, providing all key points that might be necessary to answer comprehension questions:\par\{article\_text\}\par Summary:} \\
+\texttt{summarize\_concise} &
+\promptcell{Summarize the following text concisely:\par\{article\_text\}\par Summary:} \\
+\texttt{summarize\_very\_concise} &
+\promptcell{Summarize the following text very concisely:\par\{article\_text\}\par Summary:} \\
+\bottomrule
+\end{tabularx}
+\caption{\textbf{Summarization prompts.}}
+\label{tab:summarization-prompts}
+\end{table}
+
+\clearpage
+
+\section{Algorithmic Implementation Details}
+
+We implement each of our per-head algorithms sequentially, iterating through each KV-head in the model. We did not find major speedups through batching computation across heads.
+
+\subsection{OMP Speedups}
+\label{app:omp-speedups}
+
+The periodic-refit OMP key selection algorithm is shown in Algorithm~\ref{alg:omp_keys_periodic}. It introduces two hyperparameters, $k$ and $\tau$: $k$ is the number of keys selected per greedy iteration, and $\tau$ is the number of iterations between NNLS refits (i.e., we recompute weights once every $k\tau$ newly added keys). Our main algorithm implicitly uses $k=1,\tau=1$, and we use $k=4$ and $\tau=2$ in our fast variant.
+
+\begin{algorithm}[h]
+\caption{OMP Key Selection (Periodic Refit)}
+\label{alg:omp_keys_periodic}
+\begin{algorithmic}[1]
+\REQUIRE Original keys $\bm{K} \in \mathbb{R}^{T \times d}$, queries $\bm{Q} \in \mathbb{R}^{n \times d}$, budget $t$, top-$k$ $k$, NNLS interval $\tau$
+\ENSURE Indices $S$, weights $\mathbf{w}$ (where $\bm{\beta} = \log \mathbf{w}$)
+\STATE $\bm{\Phi}_{ij} \gets \exp\!\left(\frac{1}{\sqrt{d}} \bm{q}_i \bm{K}_j^\top\right)$ \COMMENT{Mass feature matrix}
+\STATE $\mathbf{m}_i \gets \sum_{j=1}^T \bm{\Phi}_{ij}$ \COMMENT{Target mass vector}
+\STATE $S \gets \emptyset,\quad \mathbf{w} \gets [\,],\quad \mathbf{r} \gets \mathbf{m}$
+\FOR{$u = 1$ \TO $t$}
+    \STATE $c_j \gets \mathbf{r}^\top \bm{\Phi}_{:j}\quad \forall j \notin S$ \COMMENT{Correlation scores}
+    \STATE $J^\star \gets \operatorname{TopK}\!\left(\{c_j\}_{j\notin S},\, k\right)$ \COMMENT{Select top-$k$ new keys}
+    \STATE $S \gets S \cup J^\star$
+    \IF{$u \bmod \tau = 0$ \OR $u = t$}
+        \STATE $\mathbf{w} \gets \arg\min_{\mathbf{w} \ge 0} \|\bm{\Phi}_{:S} \mathbf{w} - \mathbf{m}\|_2^2$ \COMMENT{Solve NNLS}
+        \STATE $\mathbf{r} \gets \mathbf{m} - \bm{\Phi}_{:S} \mathbf{w}$ \COMMENT{Update residual}
+    \ENDIF
+\ENDFOR
+\STATE \textbf{return} $S, \mathbf{w}$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Linear Algebra Subroutines}
+
+\paragraph{Numerics.} 
+We compute $\bm{C}_k$, $\bm{\beta}$, and $\bm{C}_v$ in FP32, then cast to BF16 for storage and subsequent use.
+
+\paragraph{Least Squares.} 
+We evaluated three solvers for the least-squares problems in Eq.~\ref{eq:lsq}: \texttt{torch.linalg.lstsq}, \texttt{torch.linalg.pinv}, and a Cholesky-based approach using \texttt{torch.linalg.cholesky} with \texttt{torch.cholesky\_solve}. Concretely, we compute
+\begin{enumerate}
+    \item \texttt{torch.linalg.lstsq}: We directly compute the solution to the optimization problem of $\arg\min_{M} \|X M - Y\|_F^2,$ as $M =\texttt{torch.linalg.lstsq}(X, Y)$. On CUDA, PyTorch uses the \texttt{gels} driver, performing QR decomposition on $X = QR$, transforming the target $Y$ by left multiplication with $C = Q^T$, then solves the triangular problem of $RM = C$. 
+    \item \texttt{torch.linalg.pinv}: We compute the Moore-Penrose pseudo-inverse explicitly and then right multiply by $Y$, i.e. $M =\texttt{torch.linalg.pinv}(X)\,Y$.
+    \item \texttt{torch.linalg.cholesky}: We solve the normal equations $X^T X M = X^T Y$ by computing the Cholesky decomposition of the symmetric positive-definite matrix $A = X^T X$:
+    $$L L^T = X^T X$$
+    where $L = \texttt{torch.linalg.cholesky}(A)$. The solution is obtained by solving the two-step triangular system $LZ = X^T Y$ and $L^T M = Z$ via \texttt{torch.cholesky\_solve}.
+\end{enumerate}
+Across our experiments, solution quality ranked \texttt{lstsq} $>$ \texttt{cholesky} $>$ \texttt{pinv}, though the difference was minimal. In terms of runtime, \texttt{cholesky} was fastest, followed by \texttt{lstsq}, then \texttt{pinv}. We therefore use \texttt{torch.linalg.lstsq} in all experiments. We also tested $\ell_2$ regularization when estimating $\bm{\beta}$ and $\bm{C}_v$ by computing the regularized solution $(X^T X + \lambda I)^{-1}$, but found that it degraded performance across all positive values of $\lambda$.
+
+\paragraph{Nonnegative Least Squares (NNLS).}\label{app:nnls} 
+We implement an NNLS solver with projected gradient descent. When \texttt{iters=0}, we compute an unconstrained least-squares solution with \texttt{torch.linalg.lstsq} and then clamp to enforce $B \ge \epsilon$ (and optionally $B \le u$). For \texttt{iters>0}, we warm-start from this clamped solution and run projected gradient descent for $\texttt{iters}$ steps on $\tfrac{1}{2}\lVert MB-y\rVert_2^2$, using a fixed step size $1/L$ where $L \approx \lVert M\rVert_2^2$ is estimated via a few power-iteration steps.
+
+Algorithm~\ref{alg:nnls_pgd} describes the NNLS solver used throughout. We initialize from an unconstrained least-squares solution followed by clamping, and (when \texttt{iters>0}) refine the solution using projected gradient descent on $\tfrac{1}{2}\lVert MB - y\rVert_2^2$ with a fixed step size.
+
+\begin{algorithm}[h]
+\caption{NNLS via Projected Gradient Descent}
+\label{alg:nnls_pgd}
+\begin{algorithmic}[1]
+\REQUIRE Matrix $M \in \mathbb{R}^{n \times p}$, target $y \in \mathbb{R}^n$, iterations \texttt{iters}, lower bound $\epsilon \ge 0$, optional upper bound $u$
+\ENSURE Nonnegative weights $B \in \mathbb{R}^p$
+\STATE $B^{(0)} \gets \arg\min_{B} \|MB - y\|_2^2$ \COMMENT{Unconstrained least squares}
+\STATE $B^{(0)} \gets \max(B^{(0)},\, \epsilon)$ \COMMENT{Clamp to enforce $B \ge \epsilon$}
+\IF{upper bound $u$ is specified}
+    \STATE $B^{(0)} \gets \min(B^{(0)},\, u)$
+\ENDIF
+\IF{\texttt{iters} $= 0$}
+    \STATE \textbf{return} $B^{(0)}$
+\ENDIF
+\STATE Estimate $L \approx \|M\|_2^2$ via power iteration
+\STATE $\eta \gets 1/L$ \COMMENT{Fixed step size}
+\FOR{$s = 0$ \TO $\texttt{iters}-1$}
+    \STATE $g^{(s)} \gets M^\top (MB^{(s)} - y)$ \COMMENT{Gradient}
+    \STATE $\tilde B \gets B^{(s)} - \eta g^{(s)}$ \COMMENT{Gradient step}
+    \STATE $B^{(s+1)} \gets \max(\tilde B,\, \epsilon)$ \COMMENT{Projection}
+    \IF{upper bound $u$ is specified}
+        \STATE $B^{(s+1)} \gets \min(B^{(s+1)},\, u)$
+    \ENDIF
+\ENDFOR
+\STATE \textbf{return} $B^{(\texttt{iters})}$
+\end{algorithmic}
+\end{algorithm}
+
+
+For OMP Keys, we set $\texttt{iters}=0$ as we observed that the unconstrained solution rarely yields negative weights. For Highest Attention Keys, we use \texttt{iters=2}.
+
+\paragraph{Stabilizing $\bm{\beta}$.}
+
+Our pipeline first fits $\bm{\beta}$ to match attention mass and then fits $\bm{C}_v$ to match attention outputs. A potential failure mode of this two-stage procedure is that mass matching can assign extremely small weights to some selected keys (i.e., very negative $\bm{\beta}$, or effectively $\bm{\beta}=-\infty$). Such keys may have little effect on the mass objective yet still be useful for reducing attention-output error; however, once $\bm{\beta}$ is very negative, the corresponding key cannot contribute to the attention output, regardless of $\bm{C}_v$.
+
+To mitigate this, we apply simple stability constraints on $\bm{\beta}$. For \emph{Highest Attention Keys}, we replace NNLS with a bounded least-squares over $w=\exp(\bm{\beta})$, enforcing $e^{-3} \le w_j \le e^{3}$ (equivalently, $\bm{\beta}_j \in [-3,3]$). The projected gradient method above supports these box constraints directly. 
+
+For \emph{OMP Keys}, which rarely produces extreme $\bm{\beta}$ values, we instead use a lightweight pruning rule: after greedy selection, we discard any selected keys with $\bm{\beta}<-7$ and continue selection until all retained keys satisfy $\bm{\beta} \ge -7$. We also cap large biases during weight fitting by enforcing $w_j \le e^{7}$ (equivalently, $\bm{\beta}_j \le 7$). In practice, these OMP safeguards did not yield noticeable performance gains, since OMP rarely assigns very low or high $\bm{\beta}$ values; we nonetheless include them as simple, theoretically sound stabilizers.
+
+\subsection{Chunked Compaction Details}
+\label{app:chunked-compaction}
+
+Here we provide implementation details for chunked compaction. Given a document split into $N$ contiguous chunks, we apply per-layer/per-head compaction independently to each chunk and concatenate the resulting compacted KV segments to form the final cache:
+\[
+[\text{prefix}] \;+\; [\text{compacted chunk}_1] \;+\; \cdots \;+\; [\text{compacted chunk}_N] \;+\; [\text{suffix}],
+\]
+where the prefix and suffix are kept fixed with $\bm{\beta}=0$, and each chunk contributes learned $(\bm{C}_k,\bm{\beta},\bm{C}_v)$.
+
+We consider two variants: KV-based and text-based chunking.
+
+\textbf{KV-based chunking} prefills the full context once, slices out each chunk's KV states, compacts those tensors, and concatenates the compacted chunks. To generate self-study reference queries for chunk $i$, we construct a cache by concatenating the corresponding KV tensors:
+\[
+[\text{prefix}] \;+\; [\text{chunk}_i] \;+\; [\text{suffix}],
+\]
+leaving any sliding-window layers unchanged (copied from the full prefill). When prefilling self-study conversations to extract reference queries, we continue positional indexing from the original sequence length so that appended tokens receive the same RoPE phases as in the uncompacted run. These choices preserve the global positional semantics of the original sequence: although the physical cache size is smaller, its logical length and RoPE phases match those of the uncompacted run.
+
+\textbf{Text-based chunking} prefills and compacts each chunk in isolation as
+$[\text{local prefix}] + [\text{local chunk}_i] + [\text{local suffix}]$,
+using chunk-local positions starting at $0$, and then applies a uniform RoPE phase shift to the compacted keys to align them to the chunk's original global offset in the full context (i.e., a rotation by $\Delta = p_{\text{global}} - p_{\text{local}}$). For models with sliding-window attention (e.g., Gemma), we handle sliding layers by instantiating the final cache's sliding-window KV from the last chunk (including the global suffix) with the same positional shift applied.
+
+\subsection{Self-study}
+\label{app:ss-details}
+In our implementation of self-study, we run two ``instances'' of the model:
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Conversation-starter generation.} Instance A is prompted with $\mathcal{C}$ and a seed prompt (e.g., ``Write 3 different questions separated by newlines that test understanding of the context.''). We sample
+  \[
+    a \sim \text{LM}(\cdot \mid \mathcal{C}, \text{seed}),
+  \]
+  then post-process $a$ into $m$ separate conversation starters $(a_i)_{i=1}^m$.
+  \item \textbf{Response generation.} For each $a_i$, we sample from instance $B$ a response
+  \[
+    b_i \sim \text{LM}(\cdot \mid \mathcal{C}, a_i).
+  \]
+  During instance B's prefill on $a_i$ and decoding of $b_i$, we record, for each attention head, all query vectors used by the model.
+\end{enumerate}
+We include a set of fixed prompts (e.g., ``Aggregate all key facts mentioned in the context.'') by directly setting $a$ to the prompt string and sampling the corresponding response from instance B.
+
+We use vLLM \citep{kwon2023efficient} to generate self-study conversations, and then we prefill these conversations with a forward hook that extracts query vectors at each KV-head. To control the number of extracted queries, we apply reservoir sampling and cap the buffer at $50{,}000$ query vectors per KV-head. In practice, our self-study configuration typically yields fewer than this cap (avg.\ $\sim 16{,}000$ per head for QuALITY).
+
+For on-policy self-study and repeat-prefill, we first generate each self-study sequence and prefill the first layer to extract its queries. Then, for each layer $L$, we prefill layer $L$ using the compacted cache for layers $0$ through $L-1$, and extract the query vectors at layer $L$.
+
+\paragraph{Prompts.}
+We use the prompt templates in Table~\ref{tab:prompt-templates}.
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+\textbf{Name} & \textbf{Prompt} \\
+\midrule
+\texttt{3-question} &
+\promptcell{Write 3 questions that test understanding of different parts of the context. Answer with just the 3 questions and options (do not say the correct answer), each one separated with 2 newlines.} \\
+\texttt{summarize} &
+\promptcell{Summarize the main points of the context.} \\
+\texttt{structure\_json} &
+\promptcell{Structure the information in JSON form and include all important details like dates, times, names, and numerical values.} \\
+\texttt{aggregate} &
+\promptcell{Aggregate all the key facts mentioned in the context.} \\
+\bottomrule
+\end{tabularx}
+\caption{\textbf{Prompt templates used in self-study.}}
+\label{tab:prompt-templates}
+\end{table}
+
+We obtain one conversation starter directly from each of \texttt{summarize}, \texttt{structure\_json}, and \texttt{aggregate}. For \texttt{3-question}, we sample a response from instance A and split the generated output into three conversations starters. We then sample one response per starter.
+
+\section{Impact of Reference Queries}
+\label{app:query-gen}
+We present uniform compaction results under different reference query generation strategies in Figure~\ref{fig:query-gen}. We evaluate log(Perplexity) of the original cache's answers on $20$ QuALITY instances ($357$ questions). We plot this rather than downstream accuracy because it has lower variance and correlates well with downstream accuracy.
+
+For random vectors, we sample IID from a normal distribution with mean $0$ and standard deviation $1$, and then apply $q$-norm scaling for the respective attention heads. We omit this step in \texttt{random-vectors-no-qnorm}. In \texttt{ss-5k} and \texttt{ss-plus-repeat-5k}, we subsample $5{,}000$ query vectors uniformly at random after running the corresponding query generation method.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.5\linewidth]{figures/query-gen.pdf}
+    \caption{\textbf{Reference query sampling comparison.} We compare eight variants for sampling queries. Self-study-based methods perform best, especially at the greatest compaction ratios, with repeat and context-prefill close behind. Subsampling reference queries preserves performance.}
+    \label{fig:query-gen}
+\end{figure}
+
+% \section{Extended Related Work}
+% \label{app:extended-related-work}
+
+% Nyströmformer~\citep{xiong2021nystromformer} approximates the softmax attention matrix using a small set of ``landmark'' points and a Moore--Penrose pseudoinverse. However, the mechanism differs fundamentally from our method: Nyströmformer approximates the \textit{intermediate attention matrix} for linear-time compute during prefill and training, whereas we optimize the KV cache to directly reproduce the final attention outputs and mass for memory and compute efficiency during decoding.
+
+\clearpage
+
+\section{Head Budgets}
+\label{app:head-budgets}
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.8\linewidth]{figures/head-proportions-by-article.pdf}
+    \includegraphics[width=0.8\linewidth]{figures/head-proportions-by-target-ratio.pdf}
+    \caption{\textbf{Head proportions induced by global highest-attention selection.} We plot the fraction of total selected keys attributed to each of the $288$ KV heads ($36$ layers, $8$ heads per layer) in Qwen3-4B. \textbf{Top:} proportions across $10$ QuALITY articles at a fixed global compaction ratio of $0.05$. \textbf{Bottom:} average proportions across multiple global compaction ratios. The low variance across articles and target ratios indicates stable head importance patterns.}
+    \label{fig:head-proportions}
+\end{figure}
+
+This appendix provides additional evidence motivating nonuniform KV compaction and visualizes the per-head budgets learned by our method.
+
+\paragraph{Global key selection induces stable head proportions.}
+KVzip \citep{kim2025kvzip} selects keys based on highest attention scores \emph{globally} across all KV heads, without enforcing per-head quotas. Under a fixed global top-$k$ budget, this induces an implicit allocation in which different heads retain different fractions of the total KV capacity.
+
+Figure~\ref{fig:head-proportions} shows the implicit head proportions induced by global highest-attention selection in Qwen3-4B, supporting the use of a fixed, precomputed nonuniform schedule.
+
+\paragraph{Head sensitivity curves.}
+Following Section~\ref{subsec:nonuniform}, we directly measure head sensitivity by varying the compaction ratio of individual heads while holding all other heads fixed. Figure~\ref{fig:head-curves-qwen} in the main paper shows representative sensitivity curves for Qwen3-4B.
+
+To demonstrate that this behavior generalizes across model families, Figure~\ref{fig:head-curves-llama} shows analogous head sensitivity curves for Llama-3.1-8B-Instruct. In both models, we observe substantial differences across heads: some heads are largely insensitive to KV capacity, while others benefit significantly from retaining additional keys.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.45\linewidth]{figures/head-curves-qwen-lh.pdf}
+    \includegraphics[width=0.45\linewidth]{figures/head-curves-llama.pdf}
+    \caption{\textbf{More Head sensitivity curves.} Analogous to Figure~\ref{fig:head-curves-qwen}, showing loss change as a function of per-head compaction ratio for four selected  heads. \textbf{Left:} Qwen3-4B with LongHealth exhibits similar patterns to Figure~\ref{fig:head-curves-qwen}. \textbf{Right:} Llama-3.1-8B-Instruct also shows head-dependent sensitivity patterns: some heads are largely insensitive to KV capacity, while others benefit substantially from retaining more keys.}
+    \label{fig:head-curves-llama}
+\end{figure}
+
+\newpage
+
+\paragraph{Optimized head budgets.}
+
+\begin{algorithm}[tb]
+\caption{Nonuniform KV Allocation via Greedy Swaps}
+\label{alg:head_budget_swaps}
+\begin{algorithmic}[1]
+\REQUIRE Heads $h=1,\dots,H$; step size $\eta>0$ (share units);
+per-head sensitivity curves $J_h(\rho)$ mapping compaction ratio $\rho\in[0,1]$ to loss;
+reference overall compaction ratio $r_0$ (we use $r_0=0.05$).
+\ENSURE Shares $\{p_h\}$ with $\sum_h p_h = 1$ and $p_h\ge 0$.
+
+\STATE \textbf{Initialize.} $p_h \gets \frac{1}{H}$ for all $h$.
+\REPEAT
+  \STATE \textbf{Map shares to ratios.} $\rho_h \gets p_h \cdot H \cdot r_0$ for all $h$.
+  \STATE \textbf{Compute marginals.} For each head $h$,
+  \[
+    g_h^{+} \gets
+    \begin{cases}
+      J_h(\rho_h) - J_h(\rho_h+\eta'), & \text{if } \rho_h+\eta' \le 1,\\
+      -\infty, & \text{otherwise,}
+    \end{cases}
+    \qquad
+    g_h^{-} \gets
+    \begin{cases}
+      J_h(\rho_h-\eta') - J_h(\rho_h), & \text{if } \rho_h \ge \eta',\\
+      +\infty, & \text{otherwise,}
+    \end{cases}
+  \]
+  where $\eta' = \eta \cdot H \cdot r_0$ is the step size in ratio space.
+  \STATE \textbf{Select best swap.}
+  $b^\star \gets \arg\max_h\, g_h^{+}$, \quad
+  $a^\star \gets \arg\min_h\, g_h^{-}$ \quad with $a^\star \neq b^\star$.
+  \IF{$g_{b^\star}^{+} > g_{a^\star}^{-}$}
+    \STATE $p_{a^\star} \gets p_{a^\star}-\eta;\quad p_{b^\star} \gets p_{b^\star}+\eta.$
+  \ELSE
+    \STATE \textbf{break} \COMMENT{No improving swap remains.}
+  \ENDIF
+\UNTIL{termination}
+\STATE \textbf{return} $\{p_h\}$.
+\end{algorithmic}
+\end{algorithm}
+
+Using these sensitivity curves, we apply the budget-allocation procedure described in Section~\ref{subsec:nonuniform} and Algorithm~\ref{alg:head_budget_swaps} to derive model-specific nonuniform head budgets.  Figure~\ref{fig:head-proportions-optimized} compares the resulting optimized head proportions to the average head proportions induced by global highest-attention key selection.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.8\linewidth]{figures/head-proportions-optimized.pdf}
+    \caption{\textbf{Optimized head budgets.} We compare the head proportions learned by our nonuniform allocation algorithm to those induced by global highest-attention key selection. The optimized schedule has similar structure as the global highest attention scores schedule. The optimized schedule tends to assign more budget to later layers and less to earlier layers, contrary to PyramidKV \citep{cai2025pyramidkv}.}
+    \label{fig:head-proportions-optimized}
+\end{figure}
+
+\newpage
+\section{Further Results}
+
+\subsection{Mean vs. RMS vs. Max Aggregation}
+\label{app:mean-rms-max}
+Several prior methods—including H2O, SnapKV, PyramidKV, KVzip, and our \emph{AM-HighestAttnKeys}—select a subset of keys based on attention scores under a collection of query vectors. Concretely, for each key $K_j$ and reference query $\bm{q}_i$, we compute the attention weight
+\[
+a_{i,j} = \operatorname{softmax}(\bm{q}_i \bm{K}^\top)_j.
+\]
+To rank keys globally, these per-query attention weights must be aggregated across queries into a single importance score per key, after which the top-$t$ keys are retained.
+
+We consider three aggregation functions:
+\[
+  s_j^{\text{mean}}\!=\!\frac{1}{n} \sum_{i=1}^n a_{i,j}, \quad
+  s_j^{\text{rms}}\!=\!\sqrt{\frac{1}{n} \sum_{i=1}^n a_{i,j}^2}, \quad
+  s_j^{\text{max}}\!=\!\max_i a_{i,j}.
+\]
+
+Figure~\ref{fig:mean-rms-max} compares downstream performance across these choices for four baseline methods as well as our Highest Attention Keys approach. There is no choice that is consistently best across methods, though RMS offers a good balance and we adopt it in our method.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=\linewidth]{figures/mean-rms-max.pdf}
+    \caption{\textbf{Effect of aggregation function on key selection.} We plot accuracy versus compaction ratio for four baseline methods and our Highest Attention Keys method on a subset of $20$ QuALITY articles using Qwen3-4B. All methods select the top-$t$ keys based on aggregated attention scores over a shared set of reference queries.}
+    \label{fig:mean-rms-max}
+\end{figure}
+
+\subsection{Reconstruction vs. Downstream Accuracy}
+\label{app:perplexity}
+In addition to QA accuracy, we also compute loss (log-perplexity) on the \emph{original-cache generations}: we evaluate the negative log-likelihood of responses sampled from the full cache, but conditioned on the compacted cache. This metric measures how well a compacted cache preserves the model's token-level behavior, differing from the forward KL divergence only by a constant additive term. Figure~\ref{fig:recon-vs-acc} (left) replicates our main trade-off plot using this loss metric, and Figure~\ref{fig:recon-vs-acc} (right) compares downstream multiple-choice accuracy directly against log-perplexity across methods and compaction ratios.
+
+Across attention-matching methods and token-selection baselines, we observe that points roughly interpolate between the \emph{no-context} results (high loss, low accuracy) and the \emph{full-context} results (low loss, high accuracy). As expected, improvements in reconstruction tend to translate into improvements in QA accuracy.
+
+Two notable deviations from this trend are \textbf{Cartridges} and \textbf{summarization}. Cartridges tends to achieve slightly \emph{lower} reconstruction loss than methods with similar downstream accuracy, consistent with its objective: it performs end-to-end latent-cache optimization using a distillation-style loss that targets the original model's behavior, directly optimizing token-level fidelity. In contrast, summarization often yields \emph{higher} reconstruction loss than methods with similar accuracy: it discards substantial token-level detail but can preserve (or even emphasize) the subset of information most useful for answering comprehension questions. In other words, summarization can be a good task heuristic despite being a poor reconstruction mechanism.
+
+Overall, these results support two conclusions: (i) reconstruction loss is a useful proxy for comparing compaction methods \emph{within} families that aim to preserve attention behavior, and (ii) it should not be treated as a universal predictor of downstream performance when methods fundamentally change the objective. We further note that self-log-perplexity in long-context evaluations can be skewed on many language models due to entropy blowup as generations grow longer \citep{braverman2020calibration, cao2025on}. The perplexity numbers reported here are for Qwen3-4B on QuALITY (contexts $<10$k tokens), where we did not observe such entropy blowup, though we did observe this at longer context lengths.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.5\linewidth]{figures/main-perplexity.pdf}
+    \includegraphics[width=0.45\linewidth]{figures/accuracy-vs-log-perplexity.pdf}
+    \caption{\textbf{Reconstruction loss vs. downstream accuracy.}
+    \textbf{Left:} Loss-based analogue of Figure~\ref{fig:main}, instead reporting log-perplexity on original-cache generations.
+    \textbf{Right:} Downstream multiple-choice accuracy plotted against this loss across various methods and compaction ratios.}
+    \label{fig:recon-vs-acc}
+\end{figure}
+\newpage
+\subsection{Extension: Online Compaction}
+\label{app:online-compaction}
+
+For long-horizon reasoning, we may want to compact \emph{mid-trajectory} so the model can continue decoding after producing thousands of intermediate tokens.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{rrlc}
+\hline
+\textbf{Phys Len} & \textbf{Eff Len} & \textbf{AIME} (/30) & \textbf{Notes} \\
+\hline
+2048  & 2048  & 1.25 \\
+4096  & 4096  & 7.75 \\
+8192  & 8192  & 13 \\
+\hline
+\multicolumn{4}{l}{\textit{With online compaction}} \\
+2048  & 4096  & 8  & $\le$2 compactions \\
+2048  & 8192  & 13 & $\le$6 compactions \\
+\hline
+\end{tabular}
+\caption{AIME performance (pass@1, averaged over 4 runs) with and without mid-trajectory compaction. \emph{Effective sequence length} is the total number of decoded tokens, while \emph{physical sequence length} is the maximum physical size of the KV cache. Each compaction reduces the size of the entire KV cache (including previously compacted portions) by $50\%$, so $\leq$2 and $\leq$6 compactions correspond to approximately $2\times$ and $4\times$ more decoded tokens, respectively. For implementation simplicity, we do not enable non-uniform compaction or on-policy queries. We use AM-HighestAttnKeys-fast. We believe more tuned methods (e.g. with higher compaction ratios, compacting only the most recently generated tokens, etc.) may improve results.}
+\label{tab:compaction_effective_length}
+\end{table}
+
+We conduct a proof-of-concept evaluation of online compaction on \textbf{AIME 2025} with Qwen3-4B. For each problem, we cap the \emph{physical} sequence length during reasoning to a fixed budget (Phys Len). Whenever the model reaches this budget, we compact the entire context \emph{except} for the most recent $20$ tokens, and then continue decoding until reaching a target \emph{effective} decoding length (Eff Len). We compare against standard decoding to the same effective length without any compaction. To control token budgets, when the model reaches the maximum context length we inject \texttt{\string\n I need to respond with the answer.\string\n</think>Final Answer:} (following \citet{muennighoff2025s1}) and decode the final answer.
+
+Overall, these results suggest that online compaction can effectively decouple reasoning depth from physical context limits. Despite shrinking the KV cache mid-trajectory up to six consecutive times, the model achieves performance comparable to standard decoding at the same effective length, indicating that essential reasoning state is largely preserved. Our study uses a simple uniform compaction scheme and always compacts the entire context, rather than, for example, freezing previously compacted portions or selectively compacting recent tokens. We believe that more careful tuning could enable much greater scaling. We present these results primarily to demonstrate the strong empirical stability of reasoning under repeated mid-trajectory compaction.
+
+Finally, extending online compaction to multi-turn settings, such as compacting long tool call outputs, remains an interesting application for future work.
+
+\subsection{Additional Benchmarks}
+\label{app:additional-benchmarks}
+
+This section provides results beyond the QASPER and LongBench v2 experiments reported in Section~\ref{subsec:additional-benchmarks}: the token-merging baseline KVMerger on our default QuALITY setting, and the retrieval-intensive RULER benchmark. Dataset and protocol details for all of these benchmarks are given in Appendix~\ref{app:additional-benchmarks-data}. All tables report accuracy (\%) unless stated otherwise; columns give the retained cache size relative to the article tokens, with \texttt{0\%} the no-context baseline and \texttt{100\%} the original full cache. The best compaction result in each column is bolded; blank cells denote ratios not evaluated for that method. Across every benchmark, Attention Matching achieves the strongest performance, consistent with our main results.
+
+\paragraph{KVMerger on QuALITY.}
+We first add the token-merging baseline KVMerger~\citep{wang2024modeltells} to our default QuALITY setting (Qwen3-4B). KVMerger performs at a similar level to our token-eviction baselines and well below Attention Matching across all ratios.
+
+\begin{table}[h]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.1}
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{Method} & \textbf{0\%} & \textbf{1\%} & \textbf{2\%} & \textbf{5\%} & \textbf{10\%} & \textbf{20\%} & \textbf{100\%} \\
+\midrule
+Baseline (no ctx / orig.) & 36.8 & & & & & & \textbf{71.1} \\
+KVMerger & & 43.4 & 49.4 & 55.1 & 60.9 & 65.5 & \\
+AM-HighestAttnKeys & & \textbf{60.4} & \textbf{65.0} & \textbf{70.1} & \textbf{71.3} & \textbf{71.0} & \\
+\bottomrule
+\end{tabular}
+\caption{\textbf{QuALITY accuracy (\%) with KVMerger}, Qwen3-4B, $50$ contexts. KVMerger tracks our token-eviction baselines and is well below Attention Matching.}
+\label{tab:quality-kvmerger}
+\end{table}
+
+\paragraph{RULER (retrieval-intensive).}
+We evaluate over the $6{,}500$ RULER tasks in \texttt{kvpress}. Here we use only \texttt{AM-HighestAttnKeys-fast} (repeat-prefill queries, no self-study or OMP), our fastest variant, which surpassed KVzip (the prior state of the art on this benchmark) and all leaderboard methods. Numbers for AdaKV, SnapKV, Finch, KeyDiff, TOVA, and PyramidKV are taken from the public \texttt{kvpress} leaderboard.
+
+\begin{table}[h]
+\centering
+\small
+\setlength{\tabcolsep}{6pt}
+\renewcommand{\arraystretch}{1.1}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Method} & \textbf{0\%} & \textbf{5\%} & \textbf{12.5\%} & \textbf{100\%} \\
+\midrule
+\multicolumn{5}{l}{\textit{Llama-3.1-8B-Instruct}} \\
+Baseline (no ctx / orig.) & 2.6 & & & \textbf{95.7} \\
+PyramidKV & & & 27.2 & \\
+TOVA & & & 46.4 & \\
+KeyDiff & & & 55.7 & \\
+Finch (query-aware) & & & 66.7 & \\
+SnapKV (query-aware) & & & 67.7 & \\
+AdaKV & & & 68.7 & \\
+KVzip & & 46.6 & 92.3 & \\
+AM-HighestAttnKeys-fast & & \textbf{83.3} & \textbf{95.1} & \\
+\midrule
+\multicolumn{5}{l}{\textit{Qwen3-4B}} \\
+Baseline (no ctx / orig.) & 3.1 & & & \textbf{93.9} \\
+KVzip & & 43.9 & 89.1 & \\
+AM-HighestAttnKeys-fast & & \textbf{52.8} & \textbf{90.2} & \\
+\bottomrule
+\end{tabular}
+\caption{\textbf{RULER accuracy (\%)} over $6{,}500$ \texttt{kvpress} tasks. Even our fastest variant outperforms KVzip and all leaderboard methods at every evaluated ratio.}
+\label{tab:ruler}
+\end{table}
+
+\section{Additional Analysis}
+\label{app:additional-analysis}
+
+\subsection{Instruction Following and Failure Modes}
+\label{app:failure-modes}
+Because Attention Matching supports \emph{selective} compaction, critical tokens (e.g., system prompts or chat-template tokens) can be left uncompacted; our experiments already keep these tokens fixed. Since we use identical prompts for original-cache and compacted-cache generation, any degradation in alignment or instruction following would surface in our QA and reconstruction metrics. Qualitatively, compacted and original generations differ little except at very high compaction ratios, where compacted outputs tend to lack specific information (e.g., responding ``the text does not mention\ldots'') while remaining coherent---a graceful, low-risk failure mode.
+
+\subsection{Compatibility with Attention Mechanisms}
+\label{app:attention-compat}
+Attention Matching operates per layer and per KV-head, so it composes naturally with hybrid architectures: our Gemma-3 experiments compact only the global-attention layers of a sliding-window model, and the per-head formulation is directly compatible with GQA under tensor parallelism (each rank owning a KV head). It is, however, incompatible with multi-head latent attention (MLA), which jointly caches a low-rank latent rather than separate keys and values; we note that compaction along the sequence dimension is complementary to MLA's goal of shrinking the per-token cache and can yield substantially larger memory reductions on GQA models.
+
+\subsection{Disaggregated and Asynchronous Compaction}
+\label{app:disagg-compaction}
+
+Attention Matching computes the compacted cache as a function of an existing KV cache, with no gradient updates or modification to the serving model. Compaction can therefore be performed off the request critical path, analogous to prefill/decode disaggregation. A separate compaction worker reads a snapshot of the prefix's keys and values and computes the compacted cache; the serving engine continues to answer from the original prefix until compaction completes, then swaps the prefix at a token boundary (e.g., between turns) and reclaims the original memory. Under this scheme compaction adds no user-facing latency---its cost is background compute and a KV-cache transfer.
+
+\end{document}

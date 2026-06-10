@@ -1,0 +1,21 @@
+{
+   "sources" : [
+      {
+         "usage" : "toplevel",
+         "filename" : "science_template.tex"
+      },
+      {
+         "usage" : "ignore",
+         "filename" : "science_template.bib"
+      },
+      {
+         "usage" : "ignore",
+         "filename" : "sciencemag.bst"
+      }
+   ],
+   "spec_version" : 1,
+   "texlive_version" : "2025",
+   "process" : {
+      "compiler" : "pdflatex"
+   }
+}

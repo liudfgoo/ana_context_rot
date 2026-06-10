@@ -1,0 +1,8 @@
+The operational efficacy of large language models relies heavily on their inference-time context. This has established Context Engineering (CE) as a formal discipline for optimizing these inputs.
+Current CE methods rely on manually crafted harnesses, such as rigid generation-reflection workflows and predefined context schemas.
+They impose structural biases and restrict context optimization to a narrow, intuition-bound design space.
+To address this, we introduce \textbf{Meta Context Engineering (MCE)}, a bi-level framework that supersedes static CE heuristics by co-evolving \textit{CE skills} and \textit{context artifacts}.
+In MCE iterations, a meta-level agent refines engineering skills via \textit{agentic crossover}, a deliberative search over the history of skills, their executions, and evaluations.
+A base-level agent executes these skills, learns from training rollouts, and optimizes context as flexible files and code.
+We evaluate MCE across five disparate domains under offline and online settings. 
+MCE demonstrates consistent performance gains, achieving 5.6--53.8\% relative improvement over state-of-the-art agentic CE methods (mean of 16.9\%), while maintaining superior context adaptability, transferability, and efficiency in both context usage and training.

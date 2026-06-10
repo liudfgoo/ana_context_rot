@@ -1,0 +1,34 @@
+
+\section{Introduction}\label{sec: introduction}
+
+The operational efficacy of large language models (LLMs) is governed by the curation and orchestration of their inference-time context \citep{mei2025survey}. As LLM infrastructure evolves from monolithic chat interfaces toward compound agentic systems, context optimization has become both a critical bottleneck and a powerful lever for its enhancement. This establishes the discipline of Context Engineering (CE), which focuses on the principled LLM context optimization to maximize downstream utility and enable continuous self-improvement \citep{hua2025context_engineering_2}.
+
+Recent advances demonstrate CE's efficacy across diverse objectives, such as enhancing vertical-domain performance \citep{zhang2025agentic,cai2025flex,agrawal2025gepa}, solving long-horizon tasks \citep{zhang2025recursive_lm,sun2025scaling,hu2025hiagent,kang2025acon}, coordinating multiple agents \citep{yuksekgonul2025optimizing,wu2024autogen,ma2026judgeflow}, and self-evolution driven by experience \citep{ye2024reevo,lu2026llmasrnnrecurrentlanguagemodel,wei2025evomemory,gao2025survey}. Unlike optimizing LLM parameters, optimizing their context provides distinct methodological advantages: (1) \textit{interpretability}, by encoding experience in natural language rather than opaque weights; (2) \textit{efficiency}, by enabling rapid deployment without costly updates of model parameters; (3) \textit{modularity}, facilitating the composition and transfer of established contexts; and (4) \textit{robustness}, ensuring immunity to catastrophic forgetting by decoupling capability acquisition from model weights.
+
+However, current CE systems are fundamentally constrained by manually crafted agentic harnesses that impose characteristic inductive biases.
+\textit{At the context representation level}, different context structures impose their own trade-offs:
+case-based trajectories retain rich episodic traces but lack generalization \citep{zhou2025memento};
+itemized lists accumulate abstract insights but remain flat and structurally inexpressive \citep{zhang2025agentic};
+and graph-based hierarchies offer flexible organization but incur high latency without consistently outperforming naive retrieval \citep{xu2025mem,ai2025memorybench}.
+\textit{At the context optimization level}, existing methods exhibit opposing yet equally limiting biases.
+On one hand, prompt-rewriting approaches such as GEPA \citep{agrawal2025gepa} favor brevity, iteratively refining concise, high-level rules that fail in tasks requiring detailed strategies and deep domain knowledge \citep{zhang2025agentic}.
+On the other hand, additive-curation approaches \citep{zhang2025agentic,cai2025flex,suzgun2025dynamic,cai2025training} favor verbosity, accumulating context through generation-reflection-curation pipelines that produce noisy context update (due to limited global visibility), incur excessive overhead (due to instance-level optimization), and cause context bloat (due to additive accumulation without holistic synthesis).
+Ultimately, these heuristic choices restrict CE to a narrow design subspace, precluding the discovery of task-optimal strategies that lie beyond human intuition.
+
+To address these limitations, we introduce \textbf{Meta Context Engineering (MCE)}, a framework that supersedes static heuristics through the co-evolution of \textit{CE skills} and \textit{context artifacts}. MCE formalizes CE as a bi-level optimization problem, effectively decoupling the engineering strategy (how to represent and optimize context) from the resulting engineered artifact (what context is learned).
+\textit{At the meta-level}, we propose \textit{agentic skill evolution}, in which an agent iteratively refines CE skills \citep{anthropic2025agentskills_blog}: executable instructions and code that govern the CE process. This evolution is driven by agentic crossover, an evolutionary operator that synthesizes superior skills by reasoning across task specifications, historical CE trajectories, and performance metrics. \textit{At the base-level}, an agent executes these evolved skills to learn from training rollouts and constructs context, in a fully agentic manner.
+Unlike prior methods that predefine context schemas, our base-agent leverages coding toolkits and file system access to instantiate and optimize context as flexible, programmatic artifacts.
+
+In this manner, MCE replaces heuristic scaffolding with a generic design space. Prior state-of-the-art (SOTA) methods, such as the generation-reflection-curation workflow of agentic context engineering (ACE) \citep{zhang2025agentic}, represent singular points within the vast manifold of possible CE skills. By granting AI the full agency and capabilities to generate arbitrary code, invoke other LLMs, and manipulate file structures, MCE can reconstruct such pipelines, discover novel CE architectures, and dynamically adjust CE strategies.
+
+We evaluate MCE across five diverse domains (finance, chemistry, medicine, law, and AI safety), using four LLMs, and against SOTA CE methods. Under offline and online settings respectively, MCE achieves 89.1\% and 74.1\% average relative improvement over the DeepSeek-V3.1 base model, outperforming the prior SOTA by 18.4\% and 33.0\%. 
+In addition, MCE demonstrates superior 1) \textit{context adaptability}: flexibly adjusting context length from 1.5K to 86K tokens across tasks, free from the brevity or verbosity biases of prior methods; 2) \textit{context efficiency}: achieving better performance with fewer context tokens; 3) \textit{context transferability}: exhibiting 4--7\% lower performance degradation when transferring contexts from strong to weak models; and 4) \textit{training efficiency}: accelerating training by $13.6\times$ and requiring $4.8\times$ fewer rollouts than ACE to achieve higher training accuracy.
+
+\ificml
+\else
+We summarize contributions as follows.
+\ding{182} We propose MCE, a bi-level framework that co-evolves CE skills and context artifacts, superseding static CE harnesses with learnable skills.
+\ding{183} At the meta-level, we introduce agentic skill evolution, leveraging agent skills \citep{anthropic2025agentskills_blog} as a novel abstraction for evolutionary agent optimization.
+\ding{184} At the base-level, we introduce fully agentic context optimization, leveraging coding toolkits and file system access to instantiate context as flexible, programmatic artifacts.
+\ding{185} We conduct comprehensive evaluations across five domains, four LLMs, and both offline and online settings. MCE achieves 5.6--53.8\% relative improvement over state-of-the-art CE methods (mean of 16.9\%), while demonstrating superior context adaptability, transferability, and efficiency in both context usage and training.
+\fi

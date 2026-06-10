@@ -1,0 +1,119 @@
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figs/overview.pdf}
+    \caption{Methodological overview of Meta Context Engineering (MCE).}
+    \label{fig:methodological_overview}
+    
+    \ificml
+    \vspace{-10pt}
+    \fi
+    \end{figure*}
+    
+    
+
+\section{Meta Context Engineering}\label{sec: mce}
+
+We formalize Meta Context Engineering (MCE) as a bi-level optimization framework that co-evolves \textit{context engineering skills} and \textit{context artifacts} (\cref{sec:problem}). At the meta-level, an agent refines skills that guide context representation and optimization (\cref{sec:meta}); at the base-level, an agent executes these skills to optimize context as files and code (\cref{sec:base}). 
+This dual-level optimization is orchestrated by a simple $(1+1)$-Evolution Strategy (ES) and instantiated with general agents that have access to coding toolkits and file systems (\cref{sec:algorithm}). 
+We present the methodological overview in \cref{fig:methodological_overview}.
+
+\subsection{Problem Formulation}
+\label{sec:problem}
+
+We define a \term{context function $c$} that maps each query $x \in \mathcal{X}$ to its context, specified by a tuple $(\rho, F)$:
+\begin{equation}\label{eq:context}
+c(x) = (F_k \circ \cdots \circ F_1)(x; \rho),
+\end{equation}
+where $\rho = \{\rho_1, \ldots, \rho_m\}$ denotes \textit{static components} (e.g., system prompts, knowledge bases, code libraries) and $F = \{F_1, \ldots, F_k\}$ denotes \textit{dynamic operators} (e.g., retrieval, selection, filtering, formatting, composition) that transform and assemble these components conditioned on query $x$.
+
+Given an agent $f_\theta$ that produces output $\hat{y} = f_\theta(x, c(x))$, \term{the goal of CE is to find the optimal context function}:
+\begin{equation}
+c^* = \arg\max_{c \in \mathcal{C}} J(c),
+\end{equation}
+where $J(c)$ is a task-specific objective. This formulation encompasses supervised settings, where $J(c) = -\sum_i \ell(f_\theta(x_i, c(x_i)), y_i)$ measures prediction accuracy, and RL-based settings, where $J(c) = \mathbb{E}_{x}[R(f_\theta(x, c(x)))]$ measures expected reward.
+
+\ificml
+\else
+\textit{This formulation admits diverse instantiations along the spectra of dynamism and complexity}: 
+static prompts correspond to constant functions $c(x) = \rho_0$ with identity operators; retrieval-augmented systems implement $c(x) = F_{\text{retrieve}}(x; \rho)$ over fixed resources; and agentic systems may incorporate pre/post-model hooks and chain multiple operators that dynamically generate, modify, or discard components during inference. The optimal design of $(\rho, F)$ depends on the task domain, data characteristics, and computational constraints.
+\fi
+
+Prior CE methods instantiate $c$ with predefined components and operators, then optimize $c$ directly using fixed procedures. For instance, ACE employs iterative generation-reflection-curation loops to optimize context as an itemized list \citep{zhang2025agentic}. These procedures impose structural biases that may be suboptimal for specific tasks. MCE instead introduces a \term{skill} $s \in \mathcal{S}$ as an executable specification that defines how the context function should be represented and learned from data. Given a skill $s$, a base-level agent executes it to produce a context function $c_s = (\rho_s, F_s)$. \term{MCE then solves the bi-level problem}:
+\begin{equation}\label{eq:bilevel}
+s^* = \arg\max_{s \in \mathcal{S}} J_{\text{val}}(c_s^*) \quad \text{s.t.} \quad c_s^* = \arg\max_{c_s} J_{\text{train}}(c_s; s),
+\end{equation}
+where the inner optimization finds the best context function given skill $s$, and the outer optimization finds the skill that yields context with maximal validation performance. 
+
+\ificml
+\vspace{-5pt}
+\else
+MCE decouples \textit{what} to learn (the context function $c_s$) from \textit{how} to represent and learn it (the skill $s$). This decoupling is analogous to separating learned parameters from model architecture and training algorithms in machine learning (ML), except that MCE operates at a higher level of abstraction, where the ML models (LLMs) are already well-trained and frozen. Such decoupling has given rise to fields such as meta-learning, AutoML, neural architecture search, hyperparameter optimization, and meta-black-box optimization. By elevating this decoupling to CE, MCE opens a new design space for optimizing agentic AI.
+\fi
+
+\subsection{Meta-Level: Agentic Skill Evolution}\label{sec:meta}
+
+The meta-level agent maintains its \textit{skill database} $\mathcal{H}_{k-1} = \{(s_i, c_i, J_i^{\text{train}}, J_i^{\text{val}})\}_{i=1}^{k-1}$, a folder that summarizes the history of skills, their resulting context functions, and evaluation metrics from all previous iterations. At iteration $k$, the meta-agent generates a new skill by performing \textit{agentic crossover}:
+\begin{equation}
+\label{eq:crossover}
+s_k = \textsc{Crossover}(\tau, \mathcal{H}_{k-1}),
+\end{equation}
+where $\tau$ denotes the task specification (e.g., task description, data format, evaluation criteria). Agentic crossover is an LLM agent-driven operator that synthesizes a new skill by selectively combining and refining elements from previous skills. Unlike prior LLM-driven evolutionary operators that apply fixed recombination rules (e.g., merging two programs into a better one), it is a flexible and deliberative process: the agent reasons over the task specification, arbitrarily inspects workspace folders, identifies successful and failure patterns, and composes an improved skill.
+
+\term{A skill $s \in \mathcal{S}$ is represented as a folder in the base-agent workspace.} In practice, we find that it may include, but is not limited to, the following: 
+\ificml
+(1) a \textit{methodology} describing the learning procedure in natural language; (2) \textit{executable code} implementing the methodology; (3) \textit{structured context templates} (e.g., decision frameworks, disambiguation rules); and (4) \textit{dynamic context operators} such as retrieval functions that selectively filter and compose relevant context based on query features. An example of a learned skill is provided in \cref{sec:learned_skills}.
+\else
+(1) a \textit{methodology} describing the learning procedure in natural language (e.g., core philosophy, multi-phase approaches with error analysis, context pruning strategies); (2) \textit{executable scripts} implementing the methodology (e.g., Python code for error pattern extraction, LLM-based context generation, embedding-based similarity analysis); (3) \textit{structured context templates} (e.g., decision frameworks, disambiguation rules, gap-driven refinements); (4) \textit{validation protocols} (e.g., functions to assess context quality and measure generalization); and (5) \textit{dynamic context operators} such as retrieval functions that selectively filter and compose relevant context based on query features (e.g., keyword-based section extraction, embedding-based similarity matching, rule-based pattern detection for error-prone cases). 
+An example of a learned skill is provided in \cref{sec:learned_skills}.
+\fi
+
+\term{Analysis of the evolved skills reveals three key technical advantages.} First, we observe that MCE dynamically adjusts autonomy, expressivity, and granularity: learned skills are found to specify rigid workflows or delegate full autonomy depending on the need, enabling either holistic batch-level synthesis or targeted instance-level updates. Second, evolving skills tailor context verbosity to task complexity and model capacity, generating concise rules for simple tasks or capacity-limited models, while providing detailed explanations otherwise. 
+Third, the meta-agent effectively monitors training and validation signals, detects overfitting, and steers skill evolution toward improved generalization.
+Further analysis are provided in \cref{sec:learned_skills} and \cref{sec: case studies and analysis}.
+
+
+\subsection{Base-Level: Fully Agentic Context Optimization}\label{sec:base}
+
+Given skill $s_k$ from the meta-level, the base-level agent executes it to produce a context function. The agent operates within a workspace containing: (1) its skill folder $s_k$, (2) prior best context function $c_{k-1}^*$ (warm-start), (3) training rollouts $\mathcal{R}_k = \{(x_i, \hat{y}_i, \text{eval}_i)\}$ obtained by evaluating $c_{k-1}^*$ on $\mathcal{D}_{\text{train}}$, and (4) optional utility functions to invoke other AI models (\cref{sec:utility_functions}). The base-agent's objective is to update the context function by learning from rollout feedback. \term{The process is fully agentic and guided by the current skill}:
+\begin{equation}
+\label{eq:engineer}
+c_k = \textsc{Engineer}(\tau, s_k; c_{k-1}^*, \mathcal{R}_k).
+\end{equation}
+
+
+Here, a context function is instantiated as a collection of files in a designated directory, including both static and dynamic components. 
+Static components $\rho$ may include knowledge bases, decision rules, or examples, while dynamic operators $F$ may implement retrieval, filtering, or composition logic. \term{The code and file-based representation imposes no structural constraints}, enabling arbitrary computational procedures for context generation and manipulation. This stands in contrast to prior methods that specify rigid context representations and optimization workflows.
+
+\subsection{Algorithmic Orchestration}
+\label{sec:algorithm}
+
+\cref{alg:mce} summarizes the iterative MCE procedure. Each iteration consists of three phases: (1) \textit{skill evolution}, where the meta-agent generates $s_k$ by analyzing the task specification $\tau$ and skill history $\mathcal{H}_{k-1}$; (2) \textit{context optimization}, where training rollouts are programmatically performed and the base-agent executes $s_k$ to produce context function $c_k$; and (3) \textit{evaluation}, where $c_k$ is assessed on the validation dataset to update the skill database and track the best-so-far solution $c_k^*$.
+Training data batching can be optionally adopted for the base-agent when dataset size is large.
+Overall, \term{the dual-level optimization implements a simple history-informed $(1+1)$-ES}: at each iteration, agentic crossover can reference the entire skill history $\mathcal{H}_{k-1}$; a single offspring context $c_k$ is generated and compared against the current best $c_{k-1}^*$, with the better one retained. While we adopt this strategy for simplicity, more advanced search algorithms may further improve performance.
+
+
+Both meta and base-level adopt \term{fully agentic optimizations}: each agent interacts with a programming environment through a standard tool set $\mathcal{T}$ = \{\texttt{Read}, \texttt{Write}, \texttt{Edit}, \texttt{Bash}, \texttt{Glob}, \texttt{Grep}, \texttt{TodoWrite}\} and produces outputs by manipulating a file system workspace. The read/write permissions of both agents are strictly scoped according to their respective roles and the current iteration. This design is compatible with modern agentic frameworks such as Claude Agent SDK \citep{anthropic_claude_agent_sdk} and LangChain DeepAgents \citep{langchain_deepagents}, enabling straightforward integration into existing infrastructure. To facilitate programmatic invocation during rollouts and evaluations, we require the base-agent to implement callable interface(s) with predefined input-output signatures; these interfaces can be task-specific and flexibly defined. They are validated upon completion of each base-agent execution.
+
+
+
+\begin{algorithm}[t]
+\caption{Meta Context Engineering (MCE)}
+\label{alg:mce}
+\begin{algorithmic}[1]
+\REQUIRE Task specification $\tau$, data $\mathcal{D} = \mathcal{D}_{\text{train}} \cup \mathcal{D}_{\text{val}}$, iterations $K$ 
+\STATE Initialize skill database $\mathcal{H}_0 \gets \emptyset$, best context $c_0^* \gets \emptyset$
+\FOR{$k = 1, \ldots, K$}
+    \STATE \textcolor{gray}{\textit{// Meta-level: evolve skill}}
+    \STATE $s_k \gets \textsc{Crossover}(\tau, \mathcal{H}_{k-1})$
+    \STATE \textcolor{gray}{\textit{// Base-level: execute skill to produce context}}
+    \STATE $\mathcal{R}_k \gets \textsc{Rollout}(c_{k-1}^*; \mathcal{D}_{\text{train}})$
+    \STATE $c_k \gets \textsc{Engineer}(\tau, s_k; c_{k-1}^*, \mathcal{R}_k)$
+    \STATE \textcolor{gray}{\textit{// Evaluate and update database}}
+    \STATE $J_k^{\text{train}} \gets J(c_k; \mathcal{D}_{\text{train}})$, \quad $J_k^{\text{val}} \gets J(c_k; \mathcal{D}_{\text{val}})$
+    \STATE $\mathcal{H}_k \gets \mathcal{H}_{k-1} \cup \{(s_k, c_k, J_k^{\text{train}}, J_k^{\text{val}})\}$
+    \STATE $c_k^* \gets \arg\max_{c \in \{c_{k-1}^*, c_k\}} J^{\text{val}}(c)$ 
+\ENDFOR
+\RETURN Best context function $c_K^*$ and corresponding skill
+\end{algorithmic}
+\end{algorithm}

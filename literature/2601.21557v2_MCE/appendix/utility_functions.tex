@@ -1,0 +1,197 @@
+\section{Utility Functions}
+\label{sec:utility_functions}
+
+The utility functions to call LLMs (fixed to DeepSeek V3.1) and embedding models (fixed to OpenAI's text-embedding-3-small) are provided below.
+
+\begin{tcolorbox}[
+    colback=gray!8!white,
+    colframe=gray!50!black,
+    title=\textbf{utils/llm.py},
+    fonttitle=\bfseries,
+    boxrule=0.5pt,
+    arc=2mm,
+    left=5pt,
+    right=5pt,
+    top=5pt,
+    bottom=5pt,
+    breakable
+]
+\begin{lstlisting}[language=Python, basicstyle=\small\ttfamily, breaklines=true, columns=fixed, keepspaces=true, showspaces=false, showstringspaces=false, keywordstyle=\color{blue!80!black}\bfseries, commentstyle=\color{green!60!black}\itshape, stringstyle=\color{red!70!black}]
+from langchain_openai import ChatOpenAI
+from typing import List, Type, TypeVar, Union
+from pydantic import BaseModel, Field
+import asyncio
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv(override=True)
+
+
+T = TypeVar('T', bound=BaseModel)
+
+MAX_CONCURRENCY = 50
+MAX_LLM_CALLS = 100
+
+llm = ChatOpenAI(
+    model=os.getenv("SANDBOX_MODEL"),
+    api_key=os.getenv("OPENROUTER_API_KEY"),
+    base_url=os.getenv("OPENROUTER_API_BASE"),
+    temperature=0,
+)
+
+class TextResponse(BaseModel):
+    """Simple text response from LLM."""
+    response: str = Field(description="The LLM's response text")
+
+async def call_llm_async(
+    prompts: List[str],
+    schema: Type[BaseModel],
+) -> List[T]:
+    """
+    Call llms with structured output
+    
+    Args:
+        prompts: List of prompts to send to the LLM
+        schema: Pydantic BaseModel class defining the output structure
+        
+    Returns:
+        List of instances of the schema class with LLM outputs
+        
+    Raises:
+        ValueError: If batch limit is exceeded
+    """
+    if len(prompts) > MAX_LLM_CALLS:
+        raise ValueError(f"Number of prompts ({len(prompts)}) exceeds maximum allowed per batch ({MAX_LLM_CALLS})")
+    
+    llm_with_structure = llm.with_structured_output(schema).with_retry(stop_after_attempt=3)
+    semaphore = asyncio.Semaphore(MAX_CONCURRENCY)
+    
+    async def process_single(prompt: str) -> T:
+        """Process a single prompt with semaphore control."""
+        async with semaphore:
+            result = await llm_with_structure.ainvoke(prompt)
+            return result
+    
+    results = await asyncio.gather(*[process_single(prompt) for prompt in prompts])
+    return results
+
+
+def call_llm(
+    prompts: Union[str, List[str]],
+    schema: Type[BaseModel] = None,
+) -> Union[str, List[str], BaseModel, List[BaseModel]]:
+    """
+    Synchronous wrapper for LLM calls. Supports both single and batch prompts.
+    
+    Args:
+        prompts: Single prompt string or list of prompts
+        schema: Optional Pydantic BaseModel class. If None, returns plain text responses.
+        
+    Returns:
+        - If prompts is a string and schema is None: returns string
+        - If prompts is a string and schema is provided: returns schema instance
+        - If prompts is a list and schema is None: returns list of strings
+        - If prompts is a list and schema is provided: returns list of schema instances
+        
+    Examples:
+        # Simple text response
+        response = call_llm("What is 2+2?")
+        print(response)  # "4"
+        
+        # Batch text responses
+        responses = call_llm(["What is 2+2?", "What is 3+3?"])
+        print(responses)  # ["4", "6"]
+        
+        # Structured response
+        class Analysis(BaseModel):
+            pattern: str
+            confidence: float
+        
+        result = call_llm("Analyze this...", schema=Analysis)
+        print(result.pattern)
+        
+        # Batch structured responses
+        results = call_llm(["Analyze A", "Analyze B"], schema=Analysis)
+        for r in results:
+            print(r.pattern)
+    """
+    is_single = isinstance(prompts, str)
+    prompt_list = [prompts] if is_single else prompts
+    use_schema = schema if schema is not None else TextResponse
+    results = asyncio.run(call_llm_async(prompt_list, use_schema))
+    if schema is None:
+        results = [r.response for r in results]
+    return results[0] if is_single else results     
+\end{lstlisting}
+\end{tcolorbox}
+
+
+\begin{tcolorbox}[
+    colback=gray!8!white,
+    colframe=gray!50!black,
+    title=\textbf{utils/embedding.py},
+    fonttitle=\bfseries,
+    boxrule=0.5pt,
+    arc=2mm,
+    left=5pt,
+    right=5pt,
+    top=5pt,
+    bottom=5pt,
+    breakable
+]
+\begin{lstlisting}[language=Python, basicstyle=\small\ttfamily, breaklines=true, columns=fixed, keepspaces=true, showspaces=false, showstringspaces=false, keywordstyle=\color{blue!80!black}\bfseries, commentstyle=\color{green!60!black}\itshape, stringstyle=\color{red!70!black}]
+from typing import List
+import numpy as np
+from numpy.typing import NDArray
+from langchain_openai import OpenAIEmbeddings
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv(override=True)
+
+EMBEDDING_MODEL = "text-embedding-3-small"
+
+embeddings = OpenAIEmbeddings(
+    model=EMBEDDING_MODEL,
+    api_key=os.getenv("OPENROUTER_API_KEY"),
+    base_url=os.getenv("OPENROUTER_API_BASE"),
+)
+
+def compute_embedding_similarity(
+    strings_a: List[str],
+    strings_b: List[str],
+) -> NDArray[np.float64]:
+    """
+    Compute cosine similarity between embeddings of two lists of strings.
+    
+    Args:
+        strings_a: First list of strings
+        strings_b: Second list of strings
+        
+    Returns:
+        A 2D numpy array of shape (len(strings_a), len(strings_b)) containing
+        cosine similarity scores between each pair of strings.
+    """
+    
+    # Get embeddings for both lists
+    embeddings_a = embeddings.embed_documents(strings_a)
+    embeddings_b = embeddings.embed_documents(strings_b)
+    
+    # Convert to numpy arrays
+    embeddings_a_np = np.array(embeddings_a)
+    embeddings_b_np = np.array(embeddings_b)
+    
+    # Compute cosine similarity
+    # Normalize the embeddings
+    embeddings_a_norm = embeddings_a_np / np.linalg.norm(embeddings_a_np, axis=1, keepdims=True)
+    embeddings_b_norm = embeddings_b_np / np.linalg.norm(embeddings_b_np, axis=1, keepdims=True)
+    
+    # Compute dot product (cosine similarity for normalized vectors)
+    similarity_matrix = embeddings_a_norm @ embeddings_b_norm.T
+    
+    return similarity_matrix
+\end{lstlisting}
+\end{tcolorbox}
+

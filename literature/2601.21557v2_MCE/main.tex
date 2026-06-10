@@ -1,0 +1,109 @@
+\documentclass{article}
+
+\PassOptionsToPackage{authoryear, sort&compress}{natbib}
+
+\usepackage[final]{neurips_2024}
+
+\newif\ificml
+\icmlfalse
+
+\input{custom}
+
+
+
+\begin{document}
+
+\thispagestyle{empty}
+
+\begin{titlebox}
+\customtitle{Meta Context Engineering via Agentic Skill Evolution}
+
+\customauthors{%
+\textbf{Haoran Ye}\textsuperscript{1}\quad
+\textbf{Xuning He}\textsuperscript{1}\quad
+\textbf{Vincent Arak}\textsuperscript{2}\quad
+\textbf{Haonan Dong}\textsuperscript{1}\quad
+\textbf{Guojie Song}\textsuperscript{1,\,\corresp}
+}
+
+\customaffiliations{%
+\textsuperscript{1}State Key Laboratory of General Artificial Intelligence,
+School of Intelligence Science and Technology, Peking University\\[0.05cm]
+\textsuperscript{2}School of Electronics Engineering and Computer Science, Peking University
+}
+
+\begin{customabstract}
+\input{section/0_abstract.tex}
+\end{customabstract}
+
+\keywords{Meta Context Engineering, Large Language Models, Agents, Skill Evolution, Self-Improvement}
+
+\noindent
+\begin{minipage}[b]{0.75\textwidth}
+\paperdate{January 27, 2026}\\[0.1cm]
+\githubrepo{https://github.com/metaevo-ai/meta-context-engineering}\\[0.1cm]
+\contactemail{\href{mailto:hrye@stu.pku.edu.cn}{\textcolor{linkblue}{hrye@stu.pku.edu.cn}} \quad \href{mailto:gjsong@pku.edu.cn}{\textcolor{linkblue}{gjsong@pku.edu.cn}}}
+\end{minipage}%
+\hfill
+\begin{minipage}[b]{0.2\textwidth}
+\raggedleft
+\includegraphics[height=1.5cm]{figs/pku_logo.png}
+\end{minipage}
+\end{titlebox}
+
+\vspace{0.3cm}
+
+
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figs/cartoon.pdf}
+    \caption{A conceptual overview of Meta Context Engineering (MCE) in a cartoon style. MCE operates as a bi-level optimization framework where a meta-agent drives skill evolution while a base-agent manages context optimization.}
+    \label{fig:overview}
+\end{figure}
+
+\clearpage
+
+\input{section/1_introduction.tex}
+\input{section/2_related_work.tex}
+\input{section/3_method.tex}
+\input{section/4_experiments.tex}
+\input{section/5_conclusion.tex}
+
+
+\clearpage
+
+\bibliography{main}
+
+
+\clearpage
+
+\appendix
+
+\vbox{%
+  \hsize\textwidth
+  \linewidth\hsize
+  \vskip 0.1in
+  \hrule height 4pt
+  \vskip 0.25in
+  \vskip -\parskip
+  \centering
+  {\LARGE\bf Meta Context Engineering via Agentic Skill Evolution\\[0.15cm](Appendix)}
+  \vskip 0.29in
+  \vskip -\parskip
+  \hrule height 1pt
+  \vskip 0.09in
+}
+
+\startcontents[appendix]
+\vspace{0.5cm}
+\printcontents[appendix]{}{1}{\setcounter{tocdepth}{2}}
+\vspace{1cm}
+
+\input{appendix/experimental_details.tex}
+\input{appendix/prompts.tex}
+\input{appendix/learned_skills.tex}
+\input{appendix/case_studies.tex}
+\input{appendix/utility_functions.tex}
+
+\end{document}

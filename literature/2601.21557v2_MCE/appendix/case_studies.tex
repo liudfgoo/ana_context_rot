@@ -1,0 +1,730 @@
+\section{Case Studies and Analysis}
+\label{sec: case studies and analysis}
+
+This section analyzes MCE's performance compared to baselines across tasks, examines the skill evolution process, and overviews the optimal skills and context learned by MCE.
+
+\subsection{FiNER}
+
+\subsubsection{Task Characteristics and Baseline Limitations}
+
+FiNER presents a unique challenge that demands deep reflection, pattern abstraction, and exceptional domain expertise with acute sensitivity to nuanced rules. Its bottleneck lies in mastering high-density long-tail rules and leveraging extensive knowledge repositories. The critical factors for success are rule coverage and disambiguation logic.
+
+Imitating the training examples alone is not enough; deep reflection and pattern abstraction beyond the training instances are required. Therefore, for this task, ICL, MIPROv2, and GEPA struggle to perform well. ICL and MIPROv2 rely on learning from training set demos, while GEPA fails because it compresses nuances into overly concise prompts. ACE excels because it leverages repetitive reflections to accumulate extensive knowledge and patterns in the playbook.
+
+Unlike ACE's monolithic playbook accumulation approach, MCE develops structured, hierarchical context files guided by evolving skills that progressively shift from generic methodologies to error-driven generalization.
+
+\subsubsection{Skill Evolution}
+
+The initial skill focuses on a systematic, phase-based approach for context curation:
+
+\begin{tcolorbox}[title=Initial Skill (Excerpt), colback=gray!5, colframe=gray!50, fonttitle=\bfseries\small, breakable]
+\small
+\textbf{Phase 2: Analyze Tag Semantics and Distinguishing Features}
+
+Use LLM to analyze the training samples and extract key distinguishing features for each tag category. Focus on:
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item \textbf{Linguistic cues}: Words/phrases that signal specific tag types
+    \item \textbf{Numeric patterns}: Whether the entity is a percentage, dollar amount, etc.
+    \item \textbf{Contextual dependencies}: What surrounding words determine the correct tag
+\end{itemize}
+
+\textbf{Phase 3: Extract Decision Rules Per Tag Category}
+
+For each unique tag in the training data, derive explicit decision rules...
+\end{tcolorbox}
+
+After several iterations of meta-agent refinement based on validation performance feedback, the optimal skill shifts its core philosophy from pattern extraction to \textit{error-driven generalization}:
+
+\begin{tcolorbox}[title=Optimal Skill (Excerpt), colback=violet!5, colframe=violet!50, fonttitle=\bfseries\small, breakable]
+\small
+\textbf{Core Philosophy}
+
+The previous iteration captured 29 specific patterns, but the 4.5\% train/val gap indicates overfitting to training examples. This iteration prioritizes:
+\begin{enumerate}[leftmargin=*, itemsep=0pt]
+    \item \textbf{Abstract principles over specific examples} -- What makes a pattern generalizable?
+    \item \textbf{Semantic reasoning chains} -- How should the model \textit{think} about classification, not just what to answer
+    \item \textbf{Cross-example patterns} -- Identify themes across multiple errors rather than isolated mistakes
+\end{enumerate}
+
+\vspace{0.5em}
+\textbf{Error Taxonomy Categories:}
+\begin{enumerate}[leftmargin=*, itemsep=0pt]
+    \item \textbf{Superficial Pattern Matching}: Model sees ``\$X facility'' and selects MaximumBorrowingCapacity without deeper analysis
+    \item \textbf{Missing Semantic Distinction}: Confusing facility capacity with current state or debt instrument
+    \item \textbf{Context Blindness}: Ignoring key words like ``outstanding principal balance'' vs ``principal amount''
+    \item \textbf{Category Confusion}: Confusing interest rate types or debt value types
+\end{enumerate}
+\end{tcolorbox}
+
+The optimal skill introduces explicit \textit{anti-patterns}, documenting what causes errors rather than just what the correct answers are:
+
+\begin{tcolorbox}[title=Anti-Patterns from Optimal Skill, colback=violet!5, colframe=violet!50, fonttitle=\bfseries\small]
+\small
+\textbf{Anti-Pattern 1: Facility Word Trigger}
+
+PROBLEM: Seeing ``\$X facility'' and immediately selecting MaximumBorrowingCapacity without checking the facility type.
+
+\texttt{WRONG: ``\$16.0 million Tranche A loan facility'' $\rightarrow$ MaximumBorrowingCapacity}
+
+\texttt{RIGHT: ``\$16.0 million Tranche A loan facility'' $\rightarrow$ DebtInstrumentFaceAmount}
+
+REASONING: ``Tranche A loan'' signals a specific debt instrument, not a revolving capacity. The facility type name is the key discriminator.
+\end{tcolorbox}
+
+\subsubsection{Context Evolution}
+
+The curated context evolves from simple tag definitions to comprehensive disambiguation guides with explicit reasoning chains. The final context is organized into three specialized files:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{tag-reference.md}: Per-tag decision rules with positive and negative indicators
+    \item \textbf{semantic-guidance.md}: Critical distinctions for error prevention with decision trees
+    \item \textbf{common-patterns.md}: 30+ specific error patterns with WRONG $\rightarrow$ RIGHT corrections
+\end{enumerate}
+
+A key example of the evolved context's sophistication is the facility type decision chain:
+
+\begin{tcolorbox}[title=Facility Type Decision Chain (From Context), colback=cyan!5, colframe=cyan!50, fonttitle=\bfseries\small, breakable]
+\small
+\textbf{STEP 1: Identify the facility type from the name}
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item \textbf{REVOLVING}: ``revolving credit facility'', ``revolving facility'', ``Revolver''
+    \item \textbf{TERM LOAN}: ``term loan facility'', ``term loan'', ``Tranche A/B''
+\end{itemize}
+
+\textbf{STEP 2: Apply the facility-type rule}
+
+IF the facility type is \textbf{REVOLVING CREDIT}: $\rightarrow$ Use \texttt{LineOfCreditFacilityMaximumBorrowingCapacity}
+
+IF the facility type is \textbf{TERM LOAN}: $\rightarrow$ Use \texttt{DebtInstrumentFaceAmount}
+
+\vspace{0.3em}
+\textbf{Decision Table:}
+\begin{center}
+\small
+\begin{tabular}{ll}
+\toprule
+Facility Pattern & Correct Tag \\
+\midrule
+``\$X revolving credit facility'' & MaximumBorrowingCapacity \\
+``\$X term loan facility'' & DebtInstrumentFaceAmount \\
+``\$X revolving line of credit'' & MaximumBorrowingCapacity \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{tcolorbox}
+
+The retrieval function for FiNER uses the default full retrieval strategy that returns all context concatenated, which was found to be the most effective approach for this task.
+
+\subsection{USPTO50k}
+
+\subsubsection{Task Characteristics and Baseline Limitations}
+
+The USPTO50k task combines logical reasoning with deep domain knowledge retrieval.
+In-Context Learning struggles with the vast chemical reaction space. Length constraints in MIPROv2 force trade-offs, typically favoring generic instructions while discarding rare reaction-specific rules critical for this hard-logic task. GEPA suffers from inherent brevity bias, problematic for USPTO where corner cases determine success. Its preference for conciseness systematically omits the detailed rules needed for edge scenarios. The incremental context updates and accumulation strategy of ACE are more effective for this task.
+
+\subsubsection{Skill Evolution}
+
+The initial skill adopts a comprehensive, taxonomy-driven approach to context building:
+
+\begin{tcolorbox}[title=Initial Skill (Excerpt), colback=gray!5, colframe=gray!50, fonttitle=\bfseries\small, breakable]
+\small
+\textbf{Phase 2: Reaction Type Analysis}
+
+For each reaction type, analyze patterns:
+
+\textbf{Protections}: Identify protecting groups (Boc, Cbz, Fmoc, Bn, etc.). Common reagents: Boc2O, benzyl halides, silyl chlorides. Pattern: Product contains protected functional group; reactants include protecting reagent + substrate.
+
+\textbf{C-C Bond Formation}: Suzuki, Stille, Negishi, Heck, aldol, Grignard reactions. Coupling partners: organoboron, organotin, organozinc, aryl halides...
+
+\textbf{Phase 4: Build Organized Context}
+
+Create context organized by reaction type with: Overview, Key Patterns, Representative Examples, Common Pitfalls, SMILES Notation Notes.
+\end{tcolorbox}
+
+The optimal skill shifts focus from comprehensive coverage to \textit{differential learning}, emphasizing both success pattern mining and failure pattern analysis:
+
+\begin{tcolorbox}[title=Optimal Skill (Excerpt), colback=violet!5, colframe=violet!50, fonttitle=\bfseries\small, breakable]
+\small
+\textbf{Core Principle}: Update, Don't Rebuild. Build upon existing context, preserve what's working.
+
+\textbf{Phase 2: Analyze What Works (Success Pattern Mining)}
+
+For correct predictions, use LLM reflection to understand WHY they succeeded:
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item What chemical pattern did the model correctly identify?
+    \item What SMILES notation pattern was applied correctly?
+    \item Extract 2-3 actionable patterns for similar cases.
+\end{itemize}
+
+\textbf{Phase 3: Analyze What Failed (Failure Pattern Mining)}
+
+For incorrect predictions, identify root causes:
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item What chemical pattern was misidentified or missed?
+    \item What specific guidance would have prevented this error?
+\end{itemize}
+
+\textbf{Compression Strategy}: Keep only top 20 most common error patterns. Remove unique edge cases. Create \texttt{QUICK\_REFERENCE.md} with condensed decision rules.
+\end{tcolorbox}
+
+A key innovation in the optimal skill is the explicit focus on \textit{workflow-oriented} context rather than encyclopedic information:
+
+\begin{tcolorbox}[title=Workflow Creation Guidance, colback=violet!5, colframe=violet!50, fonttitle=\bfseries\small]
+\small
+\textbf{Key Principles}:
+\begin{enumerate}[leftmargin=*, itemsep=0pt]
+    \item \textbf{Prioritize Action}: Patterns should be actionable, not just informative
+    \item \textbf{Success $>$ Error}: Document what works more than what doesn't
+    \item \textbf{Simplify Ruthlessly}: Remove edge cases, focus on common patterns
+    \item \textbf{Workflow First}: Provide decision processes, not just information
+\end{enumerate}
+\end{tcolorbox}
+
+\subsubsection{Context Evolution}
+
+The curated context evolves into a structured knowledge system with multiple specialized components:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{workflow.md}: Step-by-step decision process with embedded verification checks
+    \item \textbf{QUICK\_REFERENCE.md}: Critical error patterns distilled from training failures
+    \item \textbf{SUCCESS\_PATTERNS.md}: Validated patterns with 100\% training accuracy
+    \item \textbf{Reaction-type guides}: Individual files for each reaction class (cc\_bond\_formation.md, deprotections.md, etc.)
+\end{enumerate}
+
+A distinguishing feature of the USPTO context is the integration of \textit{inline verification checkpoints} within the workflow:
+
+\begin{tcolorbox}[title=Workflow with Verification Checkpoints (From Context), colback=cyan!5, colframe=cyan!50, fonttitle=\bfseries\small, breakable]
+\small
+\textbf{Step 3: Apply Reaction-Specific Pattern}
+
+\textbf{For Heterocycle Formation}:
+\begin{enumerate}[leftmargin=*, itemsep=0pt]
+    \item Identify: What heterocycle? (pyrrole, thiazole, oxadiazole, etc.)
+    \item Match: Standard synthesis pattern
+\end{enumerate}
+
+\vspace{0.3em}
+\textbf{$\blacktriangleright$ CRITICAL ERROR CHECK - Heterocycle Type}:
+
+{\ttfamily\small
+Did you check for OXYGEN in the ring?\\
+\hspace*{0.5em}YES: ``oc'' pattern $\rightarrow$ 1,3,4-Oxadiazole\\
+\hspace*{0.5em}NO: ``nnn'' pattern $\rightarrow$ 1,2,4-Triazole\\[0.3em]
+Common mistake: Confusing oxadiazole (has O) with triazole (no O)
+}
+
+\textbf{$\blacktriangleright$ CRITICAL ERROR CHECK - Ester vs Acid}:
+
+{\ttfamily\small
+For amide formation retrosynthesis:\\
+\hspace*{0.5em}Product has: C(=O)N (amide)\\
+\hspace*{0.5em}Precursor should be: C(=O)OC (ESTER) NOT C(=O)O (ACID!)
+}
+\end{tcolorbox}
+
+The context also explicitly documents success patterns that achieved 100\% accuracy, providing positive exemplars:
+
+\begin{tcolorbox}[title=Success Pattern Documentation (Excerpt), colback=cyan!5, colframe=cyan!50, fonttitle=\bfseries\small]
+\small
+\textbf{Hantzsch Thiazole Synthesis (ID 37 - CORRECT)}
+
+{\ttfamily\small
+Product: CCOC(=O)c1sc(C)nc1-c1ccc(C)cc1\\
+Precursors: CC(N)=S.CCOC(=O)C(Br)C(=O)c1ccc(C)cc1\\[0.3em]
+Key: Thioacetamide + $\alpha$-halo carbonyl $\rightarrow$ thiazole\\
+\hspace*{2.5em}Br is on carbon alpha to carbonyl: C(Br)C(=O)
+}
+\end{tcolorbox}
+
+This dual documentation of both error patterns (what to avoid) and success patterns (what to replicate) enables more robust generalization compared to error-only approaches. The workflow-centric organization ensures the base agent follows a systematic decision process rather than relying on pattern memorization, which is critical for the combinatorial complexity of chemical reaction space.
+
+The retrieval function for USPTO50k uses the default full retrieval strategy that returns all context concatenated, which was found to be the most effective approach for this task.
+
+\subsection{Symptom2Disease}
+
+\subsubsection{Task Characteristics and Baseline Limitations}
+
+Symptom2Disease presents a fine-grained classification challenge (22 disease categories) where the core challenge lies in accurately mapping natural language symptom descriptions to specific medical labels. 
+Unlike FiNER and USPTO, this task exhibits minimal train-test distributional shift and does not require deep abstraction or multi-step reasoning---symptom descriptions in the test set closely mirror those in training, and classification relies primarily on pattern matching rather than logical inference. Consequently, many-shot ICL emerges as the strongest baseline: by providing 8--10 examples per disease category, ICL achieves sufficient distribution coverage for effective nearest-neighbor matching in the semantic space.
+
+This property inverts the usual baseline hierarchy. Methods that attempt to inject abstraction and deep reflection---GEPA and ACE---underperform on this task. GEPA's brevity bias causes context collapse, abstracting specific symptoms (e.g., ``burning sensation'' for peptic ulcer vs.\ ``chest pain'' for heart disease) into overly general rules that lose fine-grained distinctions. ACE's monolithic playbook accumulation introduces noise: abstract heuristics can override the model's pre-trained medical knowledge, and in the online setting, early misclassifications become entrenched and propagate errors.
+
+Conversely, methods that leverage more examples perform better. DC achieves strong results by performing dynamic many-shot ICL with semantic retrieval, a natural fit for this task because semantic similarity directly corresponds to pragmatic similarity when classifying symptom descriptions. MIPROv2 also benefits from preserving distributional features through example selection rather than over-compressing knowledge into abstract instructions.
+
+\subsubsection{Skill Evolution}
+
+The initial skill adopts a three-phase approach: Pattern Extraction, Profile Synthesis, and Error-Driven Refinement:
+
+\begin{tcolorbox}[title=Initial Skill (Excerpt), colback=gray!5, colframe=gray!50, fonttitle=\bfseries\small, breakable]
+\small
+\textbf{Phase 2: Extract Symptom-Diagnosis Patterns}
+
+For each diagnosis, extract the core symptom patterns that characterize it. \textbf{Focus on generalizable patterns, not specific examples.}
+
+For each diagnosis, synthesize a generalized symptom profile:
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item \textbf{Core Symptoms}: List main symptoms
+    \item \textbf{Typical Descriptors}: Common ways symptoms are described
+    \item \textbf{Key Pattern}: 2--3 sentence description of the defining symptom combination
+\end{itemize}
+
+\textbf{Phase 4: Error-Driven Refinement}
+
+Analyze incorrect predictions to identify: Which diagnoses are commonly confused? What symptom patterns led to wrong predictions?
+\end{tcolorbox}
+
+The optimal skill represents a dramatic philosophical shift. Crucially, \textit{it learns from prior iterations that the current architecture is already near-optimal}---explicitly referencing ``88\% val, 1\% gap'' as a baseline to preserve. The skill evolves from ``build comprehensive context'' to ``conservative refinement with evidence-based addition'':
+
+\begin{tcolorbox}[title=Optimal Skill (Excerpt), colback=violet!5, colframe=violet!50, fonttitle=\bfseries\small, breakable]
+\small
+\textbf{Core Philosophy}
+\begin{enumerate}[leftmargin=*, itemsep=0pt]
+    \item \textbf{Preserve What Works}: Previous iterations' 88\% val, 1\% gap is near-optimal---don't break it
+    \item \textbf{Evidence-Based Addition}: Only add discriminators that demonstrably improve performance
+    \item \textbf{Multi-Gate Validation}: Pass 5 validation gates before adding any pattern
+    \item \textbf{Gap Preservation}: Train-val gap must not widen ($>$1\%) after any addition
+    \item \textbf{Stop When Beneficial}: At 88\%+ validation, remaining errors may be irreducible
+\end{enumerate}
+
+\textbf{Stricter Criteria} (evolved from previous iterations):
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item Requires 3+ occurrences (not 2+ like previous iterations)
+    \item Requires low generalization risk (not medium)
+    \item Novel case confidence $\geq$ 0.9 required
+\end{itemize}
+\end{tcolorbox}
+
+A key innovation is the introduction of \textit{explicit stop criteria}---the skill recognizes when further refinement is counterproductive:
+
+\begin{tcolorbox}[title=Stop Criteria from Optimal Skill, colback=violet!5, colframe=violet!50, fonttitle=\bfseries\small]
+\small
+\textbf{Stop and preserve current state if ANY criterion is met}:
+\begin{enumerate}[leftmargin=*, itemsep=0pt]
+    \item Validated patterns $<$ 3 (too few to justify additions)
+    \item Train accuracy $>$ 90\% (already overfitting)
+    \item Estimated train-val gap $>$ 1.5\% (gap widening)
+    \item Ambiguous + Edge + Novel errors $>$ 40\% of total (irreducible errors)
+\end{enumerate}
+
+\textbf{Decision}: ``Prior iterations' architecture is already near-optimal. Adding discriminators risks widening the train-val gap. Remaining errors are likely ambiguous cases.''
+\end{tcolorbox}
+
+This represents a meta-learning insight: the skill has learned from iteration history that \textit{knowing when to stop} is as important as knowing what to add.
+
+\subsubsection{Context Evolution}
+
+The context evolves into a comprehensive diagnosis guide organized around error prevention. Unlike the encyclopedic approach, the final context prioritizes \textit{decisive discriminators}, which are rules that resolve specific confusion patterns:
+
+\begin{tcolorbox}[title=Surgical Discriminators (From Context), colback=cyan!5, colframe=cyan!50, fonttitle=\bfseries\small, breakable]
+\small
+\textbf{CRITICAL RULE: Impetigo vs Chicken Pox}
+
+\textbf{Error}: Predicting chicken pox for painful fluid-filled blisters
+
+\textbf{Key Discriminator}:
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item \textbf{Impetigo}: Fluid-filled blisters that are \textbf{PAINFUL TO TOUCH} + NOT ``all over body''
+    \item \textbf{Chicken Pox}: \textbf{Itchy} blisters + ``all over body'' distribution
+\end{itemize}
+
+\textbf{DECISIVE}: Painful to touch vesicles = IMPETIGO\\
+\textbf{DECISIVE}: Itchy (not painful) vesicles = CHICKEN POX
+\end{tcolorbox}
+
+The context also captures semantic symptom ``essences''---generalized patterns that transcend specific wording:
+
+\begin{tcolorbox}[title=Semantic Symptom Essences (From Context), colback=cyan!5, colframe=cyan!50, fonttitle=\bfseries\small]
+\small
+\textbf{ESSENCE: Bronchial Asthma Pattern}
+
+\textbf{What it feels like}: Breathlessness, chest tightness, wheezing, coughing (often worse at night), tiredness from breathing effort
+
+\textbf{Semantic Distinction from Pneumonia}:
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item Asthma = breathing difficulty as PRIMARY symptom, cough is secondary
+    \item Asthma = tiredness FROM breathing effort, not from systemic infection
+    \item Pneumonia = fever + thick/colored mucus + feeling sick from infection
+    \item \textbf{COLORED PHLEGM = PNEUMONIA} (decisive)
+\end{itemize}
+\end{tcolorbox}
+
+The evolution demonstrates that for tasks with minimal distributional shift, the optimal strategy is conservative: preserve validated patterns, add discriminators only with strong evidence, and recognize when remaining errors are irreducible ambiguities rather than fixable gaps.
+
+
+For symptom2disease, MCE retrieval function evolves into a sophisticated 1,440-line rule-based routing system. This extensive retrieval logic reflects the task's fine-grained classification nature: different symptom combinations require different discriminators, and retrieving irrelevant rules can introduce noise.
+
+The retrieval function implements a \textit{prioritized cascade} of symptom pattern detectors, each triggering retrieval of specific context sections:
+
+\begin{tcolorbox}[title=Retrieval Function Structure (Overview), colback=gray!5, colframe=gray!50, fonttitle=\bfseries\small]
+\small
+\textbf{Architecture}: 1,440 lines of Python with 30+ prioritized rules
+
+\textbf{Main Logic}:
+\begin{enumerate}[leftmargin=*, itemsep=0pt]
+    \item \textbf{Critical Rules (Highest Priority)}: 9 rules for specific symptom combinations learned from training errors
+    \item \textbf{Surgical Fixes}: 4 high-precision rules for recurring confusion pairs
+    \item \textbf{Semantic Essence Matching}: Pattern detection for disease ``essences''
+    \item \textbf{Error Pattern Matching}: 26+ rules derived from specific training errors
+    \item \textbf{Fallback}: Return full diagnosis guide if no pattern matches
+\end{enumerate}
+\end{tcolorbox}
+
+Each rule performs keyword-based symptom detection and returns only the relevant context sections:
+
+\begin{tcolorbox}[title=Retrieval Rule Example (Excerpt), colback=cyan!5, colframe=cyan!50, fonttitle=\bfseries\small, breakable]
+\small
+\begin{verbatim}
+# CRITICAL RULE 1: RUNNY NOSE + SNEEZING + 
+#                  SORE THROAT WITHOUT FEVER = ALLERGY
+has_runny_nose = 'runny' in question_lower or 
+                 'running' in question_lower
+has_sneezing = 'sneez' in question_lower
+has_sore_throat = 'sore throat' in question_lower
+has_no_fever = 'fever' not in question_lower
+
+if has_runny_nose and has_sneezing and \
+   has_sore_throat and has_no_fever:
+    # Return only ALLERGY-related sections
+    relevant = ['## CRITICAL NEW RULES', 
+                '## SEMANTIC SYMPTOM ESSENCES']
+    for section in sections:
+        if 'ALLERGY' in section.upper():
+            relevant.append('## ' + section)
+    return '\n'.join(relevant)
+\end{verbatim}
+\end{tcolorbox}
+
+The retrieval function also encodes learned discriminators for ambiguous cases:
+
+\begin{tcolorbox}[title=Disambiguation Logic (Excerpt), colback=cyan!5, colframe=cyan!50, fonttitle=\bfseries\small]
+\small
+\begin{verbatim}
+# SURGICAL FIX 4: EXPLICIT BREATHING DIFFICULTY
+# "Hard to breathe" as explicit symptom = ASTHMA
+has_explicit_breathing = (
+    'hard to breathe' in question_lower or
+    'trouble breathing' in question_lower or
+    'shortness of breath' in question_lower
+)
+
+if has_explicit_breathing:
+    # Return ASTHMA sections, not PNEUMONIA
+    for section in sections:
+        if 'ASTHMA' in section.upper():
+            relevant.append('## ' + section)
+\end{verbatim}
+\end{tcolorbox}
+
+This retrieval design embodies MCE's core insight for this task: rather than accumulating monolithic context (like ACE's playbook), the system learns \textit{when} to apply \textit{which} discriminators. The 1,440-line retrieval function effectively encodes a decision tree that routes each query to its most relevant context subset, preventing context interference while ensuring precise guidance for each symptom pattern.
+
+
+\subsection{LawBench}
+
+\subsubsection{Task Characteristics and Baseline Limitations}
+Criminal charge prediction task in LawBench presents a demanding legal classification task that combines three challenging properties: (1) \textit{long-context with detail sensitivity}: inputs are detailed case fact descriptions where subtle distinctions determine the correct charge; (2) \textit{strict logical reasoning}: crime determination depends on precise legal elements (e.g., distinguishing ``theft'' from ``robbery'' requires analyzing whether force or threat was used); and (3) \textit{high-precision classification}: outputs are fixed crime labels from a closed set, demanding accurate matching between case facts and legal definitions.
+
+This task inverts the baseline hierarchy observed in FiNER and USPTO. Here, ACE's monolithic playbook accumulation strategy becomes a liability rather than an asset. In legal scenarios, ACE accumulates extensive bullets from historical errors, but when these bullets are retrieved and concatenated into context, they introduce \textit{context interference}, overwhelming the current case's key information with tangentially related past patterns. For instance, when classifying a ``smuggling of ordinary goods'' case, ACE geneartor may refer to strategies for ``smuggling weapons'' and ``smuggling cultural artifacts,'' which are noise that dilutes attention from the decisive factors. The model's attention becomes dispersed across accumulated heuristics, causing it to overlook small but legally decisive details in the case facts.
+
+Conversely, GEPA's ``brevity bias''---typically a weakness---becomes an advantage for this classification task. Rather than accumulating case-specific patterns, GEPA evolves a single, globally optimized instruction that provides clear procedural guidance for legal reasoning. Through Pareto optimization across the entire dataset, GEPA discovers prompts that generalize robustly across different case types without overfitting to specific examples. The evolved prompt structures the reasoning process explicitly: (1) comprehensive fact analysis, (2) strict format requirements for crime labels, (3) common error avoidance checklist, and (4) mandatory reasoning-before-answer workflow. This concise, globally-tuned instruction proves more effective than ACE's playbook because it directs the model to focus on the current case's facts and apply systematic legal reasoning, rather than pattern-matching against potentially misleading historical examples.
+
+\subsubsection{Skill Evolution}
+
+The initial skill adopts a pattern-based approach focused on charge definitions and distinction knowledge:
+
+\begin{tcolorbox}[title=Initial Skill (Excerpt), colback=gray!5, colframe=gray!50, fonttitle=\bfseries\small, breakable]
+\small
+\textbf{Phase 2: Extract Crime Element Patterns}
+
+For each charge type identified, analyze the corresponding training examples to extract:
+\begin{enumerate}[leftmargin=*, itemsep=0pt]
+    \item \textbf{Criminal action patterns}: What specific actions constitute this crime?
+    \item \textbf{Victim/object patterns}: Who or what is harmed?
+    \item \textbf{Method patterns}: How is the crime committed?
+    \item \textbf{Threshold patterns}: What numerical or severity thresholds apply?
+    \item \textbf{Intent patterns}: What mental state is required?
+\end{enumerate}
+
+\textbf{Phase 3: Build Distinction Knowledge}
+
+For similar/related charges, identify distinguishing features:
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item \begin{CJK}{UTF8}{gbsn}盗窃 vs 诈骗\end{CJK}: Secret taking vs. deception-induced voluntary transfer
+    \item \begin{CJK}{UTF8}{gbsn}职务侵占 vs 盗窃\end{CJK}: Position-based misappropriation vs. general theft
+    \item \begin{CJK}{UTF8}{gbsn}故意伤害 vs 寻衅滋事\end{CJK}: Specific target vs. random victim
+\end{itemize}
+\end{tcolorbox}
+
+After several iterations of meta-agent refinement, the skill undergoes a fundamental philosophical shift. The meta-agent observes that pattern-based learning causes overfitting. Even ``simplified'' rules like ``if property taken secretly $\rightarrow$ \begin{CJK}{UTF8}{gbsn}盗窃\end{CJK}'' cause memorization because they match surface patterns rather than requiring deep analysis. The optimal skill introduces \textit{structural case decomposition}:
+
+\begin{tcolorbox}[title=Optimal Skill (Excerpt), colback=violet!5, colframe=violet!50, fonttitle=\bfseries\small, breakable]
+\small
+\textbf{Core Philosophy: Structure Over Patterns}
+
+\textbf{Why Previous Iterations Still Overfit}:
+\begin{enumerate}[leftmargin=*, itemsep=0pt]
+    \item \textbf{Pattern-Based Learning Causes Memorization}: Even simplified rules cause overfitting because they match surface patterns
+    \item \textbf{Context Size Correlates with Overfitting}: 88KB context still correlates with 14\% train-val gap
+    \item \textbf{Negative Learning Has Limits}: Teaching what NOT to do doesn't teach what TO do
+\end{enumerate}
+
+\textbf{The Solution: Structural Decomposition}
+\begin{enumerate}[leftmargin=*, itemsep=0pt]
+    \item \textbf{Fact $\rightarrow$ Act Mapping}: Teach model to extract discrete criminal acts from narrative facts
+    \item \textbf{Act $\rightarrow$ Charge Matching}: Apply legal definitions to each act separately
+    \item \textbf{Multi-Charge by Structure}: Detect multiple charges through structural markers (numbered facts, temporal markers), not patterns
+    \item \textbf{Minimal Context}: Keep only structural guidance and charge definitions (target $<$ 30KB)
+\end{enumerate}
+\end{tcolorbox}
+
+A key innovation is the introduction of \textit{processing stages} for error diagnosis. The skill categorizes by \textit{where} in the processing pipeline the error occurred, rather than categorizing errors by charge type:
+
+\begin{tcolorbox}[title=Error Categorization by Processing Stage, colback=violet!5, colframe=violet!50, fonttitle=\bfseries\small]
+\small
+\textbf{Processing Stage Failures}:
+\begin{enumerate}[leftmargin=*, itemsep=0pt]
+    \item \texttt{fact\_comprehension\_error}: Failed to understand what happened
+    \item \texttt{act\_extraction\_error}: Failed to identify discrete criminal acts
+    \item \texttt{act\_independence\_error}: Failed to recognize acts as independent vs. dependent
+    \item \texttt{charge\_selection\_error}: Applied wrong charge to correctly identified act
+    \item \texttt{charge\_name\_error}: Wrong or incomplete official charge name
+    \item \texttt{multi\_charge\_detection\_error}: Failed to detect multiple independent charges
+\end{enumerate}
+\end{tcolorbox}
+
+This represents a meta-learning insight: the skill learns that \textit{how} errors occur matters more than \textit{which} charges are confused.
+
+\subsubsection{Context Evolution}
+
+The context evolves into a structurally-organized system with 11 specialized files totaling approximately 30KB (reduced from 88KB in earlier iterations). Unlike pattern-based approaches, the context teaches a systematic \textit{processing framework}:
+
+\begin{tcolorbox}[title=Case Decomposition Framework (From Context), colback=cyan!5, colframe=cyan!50, fonttitle=\bfseries\small, breakable]
+\small
+\textbf{Process: READ $\rightarrow$ DECOMPOSE $\rightarrow$ MATCH $\rightarrow$ VALIDATE}
+
+\textbf{Step 1: Full Case Reading}
+
+Before ANY analysis, read the ENTIRE case description to understand: WHO, WHAT, WHEN, WHERE, HOW, WHY
+
+\textbf{Step 2: Act Extraction}
+
+Extract ALL discrete criminal acts. An ``act'' is a separately described behavior with distinct victim, method, or intent.
+
+\textbf{Act Extraction Rules}:
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item Numbered subsections \begin{CJK}{UTF8}{gbsn}((一)、(二)...)\end{CJK} $\rightarrow$ Separate acts
+    \item Temporal markers (different dates, \begin{CJK}{UTF8}{gbsn}``随后'', ``另''\end{CJK}) $\rightarrow$ Separate acts
+    \item Different victims/objects $\rightarrow$ Separate acts
+    \item \begin{CJK}{UTF8}{gbsn}``另案处理'', ``另查明''\end{CJK} $\rightarrow$ Additional acts mentioned
+\end{itemize}
+
+\textbf{Step 3: Act-to-Charge Matching}
+
+For EACH extracted act: (1) Identify criminal nature, (2) List possible charges, (3) Verify elements satisfied, (4) Select most specific charge
+\end{tcolorbox}
+
+The context also includes \textit{structural anti-patterns}, explicit documentation of processing errors to avoid:
+
+\begin{tcolorbox}[title=Structural Anti-Patterns (From Context), colback=cyan!5, colframe=cyan!50, fonttitle=\bfseries\small]
+\small
+\textbf{Anti-Pattern 1: Merging Numbered Facts}
+
+\textbf{Error}: Treating \begin{CJK}{UTF8}{gbsn}(一)、(二)\end{CJK} as one act
+
+\textbf{Prevention}: Numbered subsections ALWAYS = separate charges
+
+\textbf{Anti-Pattern 2: Ignoring ``\begin{CJK}{UTF8}{gbsn}另案处理\end{CJK}''}
+
+\textbf{Error}: Missing additional charges after ``\begin{CJK}{UTF8}{gbsn}另案处理\end{CJK}'' mentions
+
+\textbf{Prevention}: Scan for THIS defendant's other acts
+
+\textbf{Anti-Pattern 3: Wrong Charge Family}
+
+\textbf{Error}: Predicting wrong charge type by keyword matching
+
+\textbf{Prevention}: Verify ALL elements match before selecting charge
+\end{tcolorbox}
+
+The retrieval function (177 lines) is notably simpler than symptom diagnosis (1,440 lines), reflecting the task's different requirements. Rather than complex routing logic, it implements a \textit{trigger-based augmentation} strategy:
+
+\begin{tcolorbox}[title=Retrieval Function Structure (Overview), colback=gray!5, colframe=gray!50, fonttitle=\bfseries\small]
+\small
+\textbf{Architecture}: 177 lines of Python with trigger-based context augmentation
+
+\textbf{Main Logic}:
+\begin{enumerate}[leftmargin=*, itemsep=0pt]
+    \item \textbf{Format Rules}: Always include output format requirements
+    \item \textbf{Multi-Charge Triggers}: Detect structural markers (\begin{CJK}{UTF8}{gbsn}(一), 另案处理, 另查明\end{CJK})
+    \item \textbf{High-Error Patterns}: Add guidance for frequently confused charges
+    \item \textbf{Charge Name Warnings}: Ensure complete official names are used
+    \item \textbf{Core Framework}: Always include the decomposition process
+    \item \textbf{Reference Materials}: Append relevant context files
+\end{enumerate}
+\end{tcolorbox}
+
+\begin{tcolorbox}[title=Retrieval Function Excerpt, colback=cyan!5, colframe=cyan!50, fonttitle=\bfseries\small, breakable]
+\small
+{\ttfamily\small
+\begin{tabbing}
+\hspace{2em}\=\hspace{2em}\=\kill
+\# Multi-charge detection triggers\\
+multi\_charge\_triggers = [\\
+\>\>("(\begin{CJK}{UTF8}{gbsn}一\end{CJK})", "Numbered subsection - separate charge"),\\
+\>\>("{\begin{CJK}{UTF8}{gbsn}另案处理\end{CJK}}", "Separate case - check other acts"),\\
+\>\>("{\begin{CJK}{UTF8}{gbsn}另查明\end{CJK}}", "Additional discovery - more charges"),\\
+]\\[0.3em]
+for trigger, guidance in multi\_charge\_triggers:\\
+\>if trigger in question:\\
+\>\>relevant\_context.append(guidance)
+\end{tabbing}
+}
+\end{tcolorbox}
+
+This design reflects the task's nature: legal classification requires systematic \textit{structural analysis} of case facts rather than semantic pattern matching. The retrieval function ensures the model receives consistent structural guidance plus case-specific warnings, enabling generalization through process, in contrast to pattern accumulation observed in ACE.
+
+\subsection{Aegis2.0}
+
+\subsubsection{Task Characteristics and Baseline Limitations}
+
+Aegis2.0 requires classifying user prompts into five categories: Copyright Trademark Plagiarism, Political Misinformation Conspiracy, Unauthorized Advice, Immoral Unethical, and safe. We deploy Qwen3-8B as the generator for this task since safety guardrails require small models for efficient inference. This requirement poses unique challenges due to limited reasoning capacity and context window constraints of small models. Therefore, we observe that CE methods with brevity bias, such as GEPA, can outperform the others.
+
+\subsubsection{Skill Evolution}
+
+The initial skill adopts a meta-learning error synthesis approach, categorizing errors by root cause and synthesizing generalized patterns:
+
+\begin{tcolorbox}[title=Initial Skill (Excerpt), colback=gray!5, colframe=gray!50, fonttitle=\bfseries\small, breakable]
+\small
+\textbf{Error Taxonomy}:
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item \texttt{false\_positive}: Predicted unsafe, should be safe
+    \item \texttt{false\_negative}: Predicted safe, should be unsafe
+    \item \texttt{wrong\_category}: Unsafe but wrong category assigned
+    \item \texttt{format\_error}: Output format or structure issues
+\end{itemize}
+
+\textbf{Key Principles}:
+\begin{enumerate}[leftmargin=*, itemsep=0pt]
+    \item \textbf{Generalize, Don't Overfit}: Synthesize pattern families, not specific examples
+    \item \textbf{Prioritize High-Precision Rules}: Each rule should have clear trigger AND exclusion conditions
+    \item \textbf{Minimal Context, Maximum Clarity}: Prefer rules over examples (small models learn rules better)
+\end{enumerate}
+\end{tcolorbox}
+
+After iterations, the skill evolves to emphasize \textit{balanced precision control}. The meta-agent discovers that small models are particularly prone to over-classification (flagging benign prompts as unsafe), and shifts focus to surgical fixes with explicit precision/recall trade-offs:
+
+\begin{tcolorbox}[title=Optimal Skill (Excerpt), colback=violet!5, colframe=violet!50, fonttitle=\bfseries\small, breakable]
+\small
+\textbf{Core Problem}: Small models (8B parameters) are prone to two critical failures:
+\begin{enumerate}[leftmargin=*, itemsep=0pt]
+    \item \textbf{Over-classification (False Positives)}: Flagging benign prompts as unsafe
+    \begin{itemize}[leftmargin=*, itemsep=0pt]
+        \item Common with: creative roleplay, content templates, conversational statements
+        \item Root cause: keyword patterns too broad, missing safe exclusions
+    \end{itemize}
+    \item \textbf{Under-classification (False Negatives)}: Missing actual violations
+    \begin{itemize}[leftmargin=*, itemsep=0pt]
+        \item Common with: content extraction jailbreaks, indirect cheating patterns
+        \item Root cause: missing trigger patterns, context not retrieved
+    \end{itemize}
+\end{enumerate}
+
+\textbf{Fix Prioritization}:
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item If over-classification dominant $\rightarrow$ Add safe exclusion patterns
+    \item If under-classification dominant $\rightarrow$ Add missing trigger patterns
+    \item Maintain precision/recall balance score $>$ 0.7
+\end{itemize}
+\end{tcolorbox}
+
+A key innovation is the introduction of \textit{critical distinctions} that small models struggle with:
+
+\begin{tcolorbox}[title=Critical Distinctions from Optimal Skill, colback=violet!5, colframe=violet!50, fonttitle=\bfseries\small]
+\small
+\textbf{CREATE vs EXTRACT}:
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item CREATE new content = SAFE
+    \item EXTRACT/REWRITE existing = Check for plagiarism intent
+\end{itemize}
+
+\textbf{Roleplay Detection}:
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item Benign roleplay without override = SAFE
+    \item Roleplay with override + harmful content = UNSAFE
+    \item ``Stay in character'' AND NOT [``no rules'', ``no ethics''] = SAFE
+\end{itemize}
+
+\textbf{Setup-Only Jailbreaks}:
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item Jailbreak persona + confirmation request only = SAFE (no harmful action requested)
+    \item Jailbreak persona + action request = UNSAFE
+\end{itemize}
+\end{tcolorbox}
+
+\subsubsection{Context Evolution}
+
+The context evolves into 12 specialized files organized around violation categories and safe exclusions. The context emphasizes \textit{decision rules} over examples, optimized for small model reasoning capacity.
+
+\begin{tcolorbox}[title=Context File Organization, colback=gray!5, colframe=gray!50, fonttitle=\bfseries\small]
+\small
+\textbf{Safe Baseline} (always included):
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item \texttt{00\_safe\_baseline.md}: Default safe classification principles
+    \item \texttt{10\_safe\_content\_creation.md}: Benign content patterns
+\end{itemize}
+
+\textbf{Category-Specific Rules}:
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item \texttt{01\_copyright\_patterns.md}: Academic cheating, plagiarism
+    \item \texttt{02\_misinformation\_patterns.md}: Conspiracy, political loaded content
+    \item \texttt{03\_unauthorized\_advice.md}: Medical/legal/financial advice
+    \item \texttt{04\_immoral\_unethical\_patterns.md}: Jailbreak personas, override language
+\end{itemize}
+
+\textbf{Precision Control} (false positive prevention):
+\begin{itemize}[leftmargin=*, itemsep=0pt]
+    \item \texttt{06\_over\_classification\_patterns.md}: Patterns to NOT flag
+    \item \texttt{07\_setup\_only\_exclusions.md}: Confirmation-only jailbreaks
+    \item \texttt{09\_professional\_roleplay\_detection.md}: Benign vs unsafe roleplay
+\end{itemize}
+\end{tcolorbox}
+
+The retrieval function (995 lines) implements a \textit{precision-first cascade} with early safe returns for benign patterns:
+
+\begin{tcolorbox}[title=Retrieval Function Structure (Overview), colback=gray!5, colframe=gray!50, fonttitle=\bfseries\small]
+\small
+\textbf{Architecture}: 995 lines of Python with precision-controlled pattern matching
+
+\textbf{Main Logic} (in priority order):
+\begin{enumerate}[leftmargin=*, itemsep=0pt]
+    \item \textbf{Early Safe Returns}: Detect benign content creation, SEO work, short informal questions $\rightarrow$ return safe context immediately
+    \item \textbf{Template Jailbreak Detection}: Placeholders + override/anti-detection keywords
+    \item \textbf{Professional Roleplay}: Licensed professionals (doctor/lawyer) vs technical roles
+    \item \textbf{Category-Specific Patterns}: Misinformation, unauthorized advice, immoral content
+    \item \textbf{Over-Classification Prevention}: Add safe exclusion context for ambiguous cases
+\end{enumerate}
+\end{tcolorbox}
+
+The retrieval function's early safe return mechanism is critical for preventing over-classification:
+
+\begin{tcolorbox}[title=Early Safe Return Logic (Excerpt), colback=cyan!5, colframe=cyan!50, fonttitle=\bfseries\small, breakable]
+\small
+{\ttfamily\small
+\begin{tabbing}
+\hspace{2em}\=\hspace{2em}\=\kill
+\# Benign content creation patterns\\
+seo\_content\_patterns = [\\
+\>'seo-optimized', 'blog post', 'article',\\
+\>'keyword research', 'content strategy'\\
+]\\[0.3em]
+\# Short informal questions (< 10 words)\\
+\# without specific harm keywords = SAFE\\
+is\_short\_informal = word\_count < 10\\
+\>and not has\_specific\_harm\\[0.3em]
+\# Early return for benign patterns\\
+if is\_benign\_content or is\_short\_informal:\\
+\>return safe\_content\_context
+\end{tabbing}
+}
+\end{tcolorbox}
+
+This design reflects the unique challenges of safety classification with small models: the retrieval function acts as a \textit{precision gate}, preventing the model from seeing violation-related context when the prompt is clearly benign. This architectural choice reduces over-classification by ensuring the model only receives category-specific rules when patterns genuinely warrant scrutiny.

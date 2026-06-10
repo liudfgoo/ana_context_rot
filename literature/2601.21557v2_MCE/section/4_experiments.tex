@@ -1,0 +1,231 @@
+
+
+\section{Experiments}\label{sec: experiments}
+
+\subsection{Experimental Setup}
+\paragraph{Tasks and Datasets.}
+We evaluate MCE across five benchmarks spanning different domains (financial, chemistry, medicine, law, and AI safety) to demonstrate its versatility and generality.
+Unless otherwise specified, we adhere to the original train/val/test splits but use data subsets due to computational budget constraints. All experiments use the same datasets in the same order during sequential processing to ensure fair comparison across baselines. We include ground-truth labels for CE methods when applicable.
+Details of the datasets and data processing are provided in \cref{appendix: experimental details}. We briefly describe the datasets below.
+(1) \textit{FiNER (Financial)} \citep{loukas2022finer} requires labeling tokens in XBRL financial documents with its entity types. We report the pass@1 prediction accuracy.
+(2) \textit{USPTO-50k (Chemistry)} \citep{schneider2016s} requires predicting precursor reactants from product molecules. We report the pass@1 exact match accuracy.
+(3) \textit{Symptom2Disease (Medicine)} \citep{gretelai_symptom_to_diagnosis_2023} requires predicting diseases from patient symptom descriptions across 22 disease categories. We report pass@1 prediction accuracy.
+(4) \textit{LawBench (Law)} \citep{fei2024lawbench} is a comprehensive Chinese legal benchmark. We use the criminal charge prediction subtask from LawBench, and report micro-F1 score.
+(5) \textit{AEGIS2 (AI Safety)} \citep{ghosh2025aegis2} requires classifying user prompts as safe or unsafe and identifying specific violation categories. We report the F1 score.
+
+\paragraph{Baselines.}
+We compare MCE against the following baselines. To ensure fair comparisons, we adhere to the suggested implementations in ACE \citep{zhang2025agentic}, use the identical initial context or prompt templates, and allow a training budget no less than that used in MCE. 
+(1) \textit{Base Model}: Zero-shot evaluation using the same prompt as MCE but without learned context. 
+(2) \textit{In-Context Learning (ICL)}: Provides task demonstrations in the prompt. Following \citet{zhang2025agentic}, we include all training samples fitting within the context window. 
+(3) \textit{MIPROv2} \citep{opsahl2024optimizing}: We implement the official DSPy implementation with \texttt{auto="heavy"}. 
+(4) \textit{GEPA} \citep{agrawal2025gepa}: We implement the official DSPy implementation with \texttt{auto="heavy"} and match MCE's total rollout budget.
+(5) \textit{Dynamic Cheatsheet (DC)} \citep{suzgun2025dynamic}: We use the official implementation in cumulative mode (DC-CU). 
+(6) \textit{ACE} \citep{zhang2025agentic}: We use the official implementation with original parameter settings\footnote{\href{https://github.com/ace-agent/ace}{https://github.com/ace-agent/ace}} and run offline training for 5 epochs unless playbook accumulation exceeds the context window or validation performance plateaus.
+
+\paragraph{Models.} Following \citet{zhang2025agentic}, we use DeepSeek V3.1 \citep{liu2024deepseek} as the default generator (the model performing inference during training and testing) across all methods and benchmarks. For AEGIS2, safety guardrails necessitate lightweight models; we use Qwen3-8B \citep{qwen3technicalreport} as the generator across all methods. The reflector model is consistently set to DeepSeek V3.1.
+MCE additionally requires an agentic model; we use MiniMax M2.1 \citep{minimaxai2025minimaxm21} by default.
+MCE base-agents are allowed to invoke DeepSeek V3.1 during its execution. 
+All models are accessed via OpenRouter \citep{openrouter2025}. In \cref{sec: ablation studies}, we show that MiniMax M2.1 does not improve ACE, ruling out knowledge transfer from the agentic model as the source of MCE's gains.
+
+\paragraph{MCE Instantiation.} In experiments, MCE optimizes context for five epochs. We instantiate the MCE agents using the Claude Agent SDK \citep{anthropic_claude_agent_sdk}. To maintain methodological consistency with CE baselines and enable fair comparison, we define the context interface as a one-shot retrieval function: $\texttt{query} \rightarrow \texttt{context}$.
+The system prompts for MCE agents under this instantiation are given in \cref{sec: prompts}.
+
+\paragraph{Evaluation Settings.}
+We evaluate all methods under two complementary settings \citep{zhang2025agentic}.
+(1) \textit{Offline}: CE methods have access to a training set and iterate over it for multiple epochs to optimize context before evaluation on a held-out test set.
+(2) \textit{Online}: CE methods process the test set sequentially, with performance measured only on each instance's first inference. For MCE, the base-level agent accumulates all processed instances in its file system for continuous learning. We evaluate two MCE variants: one using a fixed skill generated based on task specifications, and another where the base agent operates autonomously without skill guidance.
+
+\subsection{Main Results}
+
+
+\subsubsection{Context Performance}
+\cref{tab:main_results} presents our evaluation of context performance across methods and benchmarks. We summarize our observations below. We also refer to some of the results in \cref{tab:strong_to_weak}, which we will revisit in \cref{sec: context flexibility}.
+
+\textbf{Obs.\ding{182} MCE substantially improves base LLMs for domain adaptation.}
+MCE achieves 89.1\% average relative improvement over the base model (DeepSeek-V3.1) across the five benchmarks. The gains are even more pronounced for smaller models since they may lack basic domain knowledge without CE. As shown in \cref{tab:strong_to_weak}, Gemma3-4B with MCE context achieves 172.6\% average relative gain.
+
+\textbf{Obs.\ding{183} MCE consistently outperforms all baselines across benchmarks and settings.}
+MCE ranks first on all five benchmarks in the offline setting, with 89.1\% average relative gain compared to 70.7\% for ACE (second-best). In the online setting, MCE maintains leadership with 74.1\% average gain versus ACE's 41.1\%. This consistent superiority across diverse domains demonstrates MCE's robustness as a general-purpose CE framework.
+
+\textbf{Obs.\ding{184} MCE adapts to task-specific requirements, while baselines exhibit inconsistent performance due to their fixed inductive biases.}
+Baselines show inconsistent rankings across tasks because their hard-coded agentic harnesses suit only certain problem structures. 
+FiNER demands deep reflection and pattern abstraction; simple in-context imitation fails (ICL performs poorly), while ACE's reflection-curation loop excels. 
+Symptom2Disease benefits from raw examples due to high semantic similarity between train and test instances; here, ACE underperforms even ICL, as its reflection overhead adds noise without benefit.
+On Aegis2.0, the lightweight generator (Qwen3-8B) favors concise prompts, giving GEPA's brevity bias an edge over ACE.
+MCE's robust top-rank across all tasks indicates its ability to discover task-appropriate strategies beyond any single heuristic. We provide detailed analysis in \cref{sec: case studies and analysis}.
+
+\textbf{Obs.\ding{185} MCE-enhanced general LLMs can surpass domain-specific vertical models.}
+On benchmarks where specialized models are available, MCE-enhanced general LLMs outperform them. 
+LawBench reports that the best legal-specific model achieves 0.56 F1, while MCE reaches 0.70. 
+On Aegis2.0, Qwen3-8B with MCE attains 0.80 F1, surpassing Llama Guard 3 8B (0.72), a dedicated safety guardrail model. This suggests that learned context can substitute for expensive domain-specific fine-tuning.
+
+\begin{table*}[!t]
+\centering
+\caption{Context performance on different benchmarks. \textit{Avg. Rel. Gain} measures the mean relative improvement over the base model across all benchmarks. \colorbox{bestcolor}{\textbf{Best}} and \colorbox{secondcolor}{\underline{second-best}} results are highlighted.}
+\label{tab:main_results}
+\begin{tabular}{l|cccccc}
+\toprule
+\textbf{Method} & \textbf{FiNER} & \textbf{USPTO50k} & \textbf{Symptom2Disease} & \textbf{LawBench} & \textbf{Aegis2.0} & \textbf{Avg. Rel.} \\
+& \textit{Acc.\%$\uparrow$} & \textit{Acc.\%$\uparrow$} & \textit{Acc.\%$\uparrow$} & \textit{Micro-F1$\uparrow$} & \textit{F1$\uparrow$} & \textbf{Gain\%$\uparrow$} \\
+\midrule
+Base Model & 58.0 & 6.0 & 63.7 & 0.36 & 0.54 & -- \\
+\midrule
+\rowcolor{offlinecolor}
+\multicolumn{7}{c}{\textit{\textbf{Offline Setting}}} \\
+\midrule
+ICL &  64.0 \imp{+6.0} & 9.0 \imp{+3.0} & \second{84.4} \imp{+20.7} & 0.57 \imp{+.21} & 0.59 \imp{+.05} & 32.1 \\
+MIPROv2 &  69.0 \imp{+11.0} & 14.0 \imp{+8.0} & 73.1 \imp{+9.4} & 0.60 \imp{+.24} & 0.59 \imp{+.05} & 48.6 \\
+GEPA &  66.0 \imp{+8.0} & 15.0 \imp{+9.0} & 70.8 \imp{+7.1} & \second{0.69} \imp{+.33} & \second{0.76} \imp{+.22} & 61.5 \\
+ACE & \second{71.0} \imp{+13.0} & \second{18.0} \imp{+12.0} & 79.2 \imp{+15.5} & 0.65 \imp{+.29} & 0.68 \imp{+.14} & \second{70.7} \\  
+MCE & \bestimp{75.0}{+17.0} & \bestimp{20.0}{+14.0} & \bestimp{89.2}{+25.5} & \bestimp{0.70}{+.34} & \bestimp{0.80}{+.26} & \best{89.1} \\
+\midrule
+\rowcolor{onlinecolor}
+\multicolumn{7}{c}{\textit{\textbf{Online Setting}}} \\
+\midrule
+DC & 61.0 \imp{+3.0} & 14.0 \imp{+8.0} & 73.1 \imp{+9.4} & 0.46 \imp{+.10} & 0.53 \impneg{-.01} & 35.8 \\
+ACE & 64.0 \imp{+6.0} & 13.0 \imp{+7.0} & 62.3 \impneg{-1.4} & 0.63 \imp{+.27} & 0.57 \imp{+.03} & 41.1 \\
+MCE (w/o skills) & \second{67.0} \imp{+9.0} & \second{18.0} \imp{+12.0} & \bestimp{76.9}{+13.2} & \bestimp{0.70}{+.34} & \bestimp{0.68}{+.14} & \second{71.3} \\
+MCE & \bestimp{68.0}{+10.0} & \bestimp{20.0}{+14.0} & \second{76.4} \imp{+12.7} & \second{0.66} \imp{+.30} & \second{0.63} \imp{+.09} & \best{74.1} \\
+\bottomrule
+\end{tabular}%
+\end{table*}
+
+
+\begin{table*}[!t]
+    \centering
+    \caption{Strong-to-weak context transferability. We train contexts using DeepSeek-V3.1 as the generator and transfer them to smaller models. Results show performance across three benchmarks (Aegis2 excluded as it already uses Qwen3-8B; USPTO50k excluded as both MCE and ACE produce contexts that exceed smaller models' effective context length, and the task complexity prevents smaller models from producing valid answers). \textit{Avg. Rel. Drop} measures the mean relative performance degradation when transferring from DeepSeek-V3.1 to smaller models within the same method. \colorbox{bestcolor}{\textbf{Best}} results are highlighted.}
+    \label{tab:strong_to_weak}
+    \begin{tabular}{l|l|ccccc}
+    \toprule
+    \textbf{Model} & \textbf{Method} & \textbf{FiNER} & \textbf{Symptom2Disease} & \textbf{LawBench} & \textbf{Avg. Rel.} & \textbf{Avg. Rel.} \\
+    & & \textit{Acc.\%$\uparrow$} & \textit{Acc.\%$\uparrow$} & \textit{Micro-F1$\uparrow$} & \textbf{Gain\%$\uparrow$} & \textbf{Drop\%$\downarrow$} \\
+    \midrule
+    \multirow{3}{*}{DeepSeek-V3.1} & Base Model & 58.0 & 63.7 & 0.36 & -- & -- \\
+    & ACE & 71.0 \imp{+13.0} & 79.2 \imp{+15.5} & 0.65 \imp{+.29} & 42.4 & -- \\
+    & MCE & \bestimp{75.0}{+17.0} & \bestimp{89.2}{+25.5} & \bestimp{0.70}{+.34} & \best{54.6} & -- \\
+    \midrule
+    \multirow{3}{*}{Llama3.3-70B} & Base Model & 56.0 & 65.1 & 0.24 & -- & -- \\
+    & ACE & 71.0 \imp{+15.0} & 68.4 \imp{+3.3} & 0.19 \impneg{-.05} & 3.7 & 28.1 \\
+    & MCE & \bestimp{74.0}{+18.0} & \bestimp{82.1}{+17.0} & \bestimp{0.27}{+.03} & \best{23.6} & \best{23.6} \\
+    \midrule
+    \multirow{3}{*}{Qwen3-8B} & Base Model & 59.0 & 65.6 & 0.27 & -- & -- \\
+    & ACE & 63.0 \imp{+4.0} & 72.2 \imp{+6.6} & 0.32 \imp{+.05} & 11.8 & 23.6 \\
+    & MCE & \bestimp{71.0}{+12.0} & \bestimp{80.2}{+14.6} & \bestimp{0.45}{+.18} & \best{36.4} & \best{17.1} \\
+    \midrule
+    \multirow{3}{*}{Gemma3-4B} & Base Model & 17.0 & 51.9 & 0.01 & -- & -- \\
+    & ACE & 64.0 \imp{+47.0} & 51.4 \impneg{-0.5} & 0.00 \impneg{-.01} & 58.5 & 48.3 \\
+    & MCE & \bestimp{65.0}{+48.0} & \bestimp{70.3}{+18.4} & \bestimp{0.03}{+.02} & \best{172.6} & \best{43.4} \\
+    \bottomrule
+    \end{tabular}
+\end{table*}
+    
+
+
+\noindent
+\begin{minipage}[t]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figs/context_efficiency.pdf}
+    \captionof{figure}{Context efficiency on FiNER. We plot context accuracy vs. context tokens. For MCE, we include the context generated in two iterations. For ACE, we include context at Step 20 of Epoch 1, end of Epoch 1, 2, and 5.
+    }
+    \label{fig:context_efficiency}
+\end{minipage}
+\hfill
+\begin{minipage}[t]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figs/train_curve.pdf}
+    \captionof{figure}{Training efficiency on FiNER. We plot best-so-far training set accuracy vs. the number of rollouts (for MCE, this includes both training and validation inference). We also indicate the total training duration.}
+    \label{fig:train_efficiency}
+\end{minipage}
+
+\subsubsection{Context Adaptability, Efficiency, and Transferability}
+\label{sec: context flexibility}
+
+\textbf{Obs.\ding{186} MCE is free from the inductive biases in context length imposed by prior methods.}
+Prior CE methods exhibit inherent biases: GEPA \citep{agrawal2025gepa} tends toward brevity, typically producing around 1--2K tokens, while ACE \citep{zhang2025agentic} suffers from context bloat, reaching up to 80K tokens after 5 epochs of optimization (when using 200 training instances).
+In contrast, MCE learns to produce context of suitable length for each task. The two most effective contexts on FiNER have 1.5K and 20K tokens (\cref{fig:context_efficiency}), while those on LawBench and USPTO50k reach 44K and 86K tokens. 
+These results demonstrate that MCE adapts context length flexibly to task requirements, overcoming the inductive biases of prior methods.
+
+\textbf{Obs.\ding{187} MCE produces more efficient contexts than ACE.}
+\cref{fig:context_efficiency} compares context efficiency on FiNER.
+At comparable context lengths ($\sim$1.5K tokens), MCE-S achieves 73\% accuracy versus 65\% for ACE (Step 20).
+Moreover, MCE-L reaches 75\% accuracy with only 20K tokens, outperforming ACE even after 5 epochs of optimization (70\% at 79K tokens).
+We attribute MCE's superior context quality to two factors: (1) the agent maintains a \emph{global view} of accumulated context, enabling it to restructure and refine existing knowledge rather than blindly appending new items; and (2) MCE agentically processes \emph{large batches} of training rollouts, aggregating feedback across many examples before updating the context.
+Together, these properties yield coherent, non-redundant contexts, avoiding the redundancy and degradation observed in ACE's additive curation.
+
+\textbf{Obs.\ding{188} MCE contexts transfer better from strong to weak models.}
+A practical desideratum for CE systems is the ability to transfer learned contexts from strong models to weaker ones, enabling a form of knowledge distillation. 
+As shown in \cref{tab:strong_to_weak}, when transferring DeepSeek-V3.1-trained contexts to smaller models, MCE consistently exhibits lower performance degradation than ACE.
+In contrast, ACE's transferred contexts occasionally degrade performance below the base model (e.g., LawBench F1 decreases from 0.24 to 0.19 on Llama3.3-70B).
+We attribute MCE's superior transferability to: (1) \textit{context efficiency}---smaller LLMs struggle with long-context processing, and MCE's compact contexts mitigate this; and (2) \textit{generalizability}---MCE's fully agentic, batch-level optimization produces well-structured contexts less dependent on the training model, whereas ACE's rollout-specific curation may overfit to the error patterns of the training model.
+
+
+\subsubsection{Training Efficiency}
+
+We investigate the training efficiency of MCE on the FiNER benchmark (\cref{fig:train_efficiency}).
+
+\textbf{Obs.\ding{189} MCE significantly reduces training duration.}
+On FiNER, MCE completes 5 training epochs in 1.9 hours versus 25.8 hours for ACE, which is a $13.6\times$ speedup. This speedup stems from MCE's batch-level optimization: depending on the skill, the base agent either directly analyzes training data to curate context (reading incorrect predictions, identifying patterns, and updating files without heavy LLM scaffolding) or writes code to parallelize reflection and curation across training rollouts. This contrasts with ACE's instance-by-instance optimization.
+
+\textbf{Obs.\ding{190} MCE is rollout-efficient.}
+The same architectural properties that improve context quality (global context view and batch-level optimization) also accelerate convergence.
+On FiNER, MCE requires only 450 rollouts to reach 95\% training accuracy, while ACE peaks at 94\% after 2169 rollouts ($4.8\times$ fewer).
+
+
+
+\subsection{Ablation Studies}
+\label{sec: ablation studies}
+
+
+\noindent
+\begin{minipage}[t]{0.49\textwidth}
+\centering
+\captionof{table}{Ablating the bi-level design of MCE on FiNER.}
+\label{tab:ablation}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcc}
+\toprule
+\textbf{Method} & \textbf{Offline} & \textbf{Online} \\
+\midrule
+Base Model (zero-shot) & \multicolumn{2}{c}{58.0} \\
+\midrule
+ACE  & 71.0 \imp{+13.0} & 64.0 \imp{+6.0} \\
+\midrule
+MCE (w/o skills) & 73.0 \imp{+15.0} & 67.0 \imp{+9.0} \\
+MCE (w/ a fixed skill) & 71.0 \imp{+13.0} & \textbf{68.0} \imp{+10.0} \\
+MCE (full, w/ evolving skills) & \textbf{75.0} \imp{+17.0} & - \\
+\bottomrule
+\end{tabular}
+}
+\end{minipage}
+\hfill
+\begin{minipage}[t]{0.49\textwidth}
+\centering
+\captionof{table}{ACE performance with different reflector/curator models on FiNER. MiniMax M2.1 generates more verbose playbooks but achieves lower accuracy.}
+\label{tab:model_comparison}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\multirow{2}{*}{\textbf{Checkpoint}} & \multicolumn{2}{c}{\textbf{DeepSeek V3.1}} & \multicolumn{2}{c}{\textbf{MiniMax M2.1}} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5}
+ & \textit{\# Tokens} & \textit{Acc (\%)} & \textit{\# Tokens} & \textit{Acc (\%)} \\
+\midrule
+Epoch 1 & 12K & 71 & 38K & 69 \\
+Epoch 2 & 23K & 69 & 90K & 69 \\
+Final & 79K & 70 & 114K & 67 \\
+\bottomrule
+\end{tabular}
+}
+\end{minipage}
+
+\paragraph{Ablating the Bi-level Design (\cref{tab:ablation}).}
+We conduct ablation studies on FiNER to validate MCE's bi-level design. We compare three variants: (1) \textit{w/o skills}: the base-agent operates without any skill guidance; (2) \textit{w/ a fixed skill}: the base-agent follows a single skill generated by the meta-agent from task specifications alone, without iterative evolution; and (3) \textit{full}: the complete MCE with evolving skills. Note that the full version is inapplicable to the online setting, as single-pass processing precludes iterative skill evolution.
+
+The results reveal three findings. First, meta-level skill evolution provides a clear boost: full MCE achieves 75\% versus 73\% for the skill-less variant in the offline setting. Second, even without skill guidance, the base-agent alone outperforms ACE (73\% vs.\ 71\% offline, 67\% vs.\ 64\% online), indicating that fully agentic CE can be effective without manual scaffolding. Third, fixed skills exhibit high variance across tasks (see also \cref{tab:main_results}), as their quality depends on task specification alone without learning from validation performance.
+
+
+\paragraph{Ruling Out Model Confounds (\cref{tab:model_comparison}).}
+MCE uses MiniMax M2.1 as the agentic model, raising the question of whether performance gains stem from superior model capabilities rather than MCE's methodology. To address this, we replace the reflector and curator in ACE with MiniMax M2.1 and compare against the default DeepSeek V3.1.
+
+The results show that MiniMax M2.1 degrades ACE's performance. 
+Despite generating more verbose playbooks (114K vs.\ 79K tokens at completion), MiniMax M2.1 achieves lower final accuracy (67\% vs.\ 70\%). Training also terminates earlier (epoch 3, step 73) as the playbook exceeds the context window. This rules out knowledge transfer from the agentic model as the source of MCE's gains. We conclude that MCE's advantages stem from its methodological design, though these advantages require an agentic model capable of interacting with the programming environment, and producing valid files and code.
+

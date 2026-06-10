@@ -1,0 +1,33 @@
+
+\section{Background and Related Work}\label{sec: related work}
+
+\subsection{Agentic Context Engineering}
+
+While LLMs possess strong zero-shot capabilities, post-deployment context engineering (CE) is crucial for domain adaptation and self-improvement \citep{khattab2023dspy,hu2025memory,fang2025comprehensive,shinn2023reflexion,yuksekgonul2025optimizing}. Current SOTA CE methods rely on manually designed agentic harnesses: models accumulate experience through exploration-reflection workflows to update contexts with predefined schemas.
+
+However, these harnesses impose characteristic inductive biases.
+\textit{At the context representation level}, the trade-offs are distinct:
+case-based trajectories retain rich episodic traces but lack generalization and abstraction \citep{zhou2025memento,wang2024agent};
+itemized lists accumulate abstract insights but remain flat and structurally limited \citep{zhang2025agentic,suzgun2025dynamic};
+and hierarchical, graph-based memories incur high latency and complexity without consistently outperforming naive retrieval \citep{chhikara2025mem0,ai2025memorybench,li2025memos,xu2025mem}.
+\textit{At the context optimization level}, existing methods exhibit opposing yet equally limiting biases.
+On one hand, prompt-rewriting approaches such as GEPA \citep{agrawal2025gepa} employ full LLM-based rewrites driven by reflections over sampled trajectories, favoring abstract, high-level rules over detailed domain knowledge (brevity bias).
+On the other hand, additive-curation approaches such as Dynamic Cheatsheet (DC) \citep{suzgun2025dynamic} and Agentic Context Engineering (ACE) \citep{zhang2025agentic} orchestrate modular agents (generators, reflectors, and curators) to iteratively perform on-policy rollouts, textual reflections, and context updates. These methods utilize localized updates to itemized lists and can additively accumulate insights, but suffer from structural rigidity and context bloat \citep{cai2025flex,cai2025training}.
+
+We posit that no single agentic harness is universally optimal, motivating MCE's dual-level optimization. 
+\textit{Our instantiation of MCE is driven by two converging trends.} First, agent architectures are shifting from rigid, multi-agent scaffolds toward unified, self-looping, and self-spawning frameworks with maximal agency and minimal yet general tools \citep{anthropic_claude_agent_sdk,manus_app,langchain_deepagents,bolin2026unrolling}. In this architecture, domain specificity can be encapsulated in agent skills: organized instructions, scripts, and resources that agents discover and load dynamically \citep{anthropic2025agentskills_blog}.
+\textit{This motivates our meta-level design: CE as a fully agentic process without restrictive scaffolding, with task specificity injected through learned skills.}
+
+Second, coding toolkits and computer (file system) access have became the essential harness of both general and vertical agents \citep{yang2025code,ClaudeCodeDocs2026,manus_app,cheng2026llm}. The prevalence stems largely from the versatility of Turing-complete programming languages, which offer maximal design flexibility \citep{zhang2025darwin,zhang2025aflow}, and their inherent verifiability, which facilitates robust training \citep{wei2025_asymmetry_verification,wang2024executable,yang2024swe}. \textit{This insight informs our base-level design space: context artifacts consist of files and code, which are general, agent-native representations unconstrained by predefined schemas.}
+
+Ultimately, MCE represents a transition from manually crafted CE workflows to fully agentic meta- and self-learning systems, where domain specificity encapsulated with learned skills and context is managed via agent-generated files and code.
+
+
+\subsection{Evolutionary Computation with LLMs}
+
+Conventional evolutionary computation (EC) relies on manually designed operators, which struggle to capture complex solution structures and domain properties. Recent research demonstrates that LLMs can serve as intelligent genetic operators, leveraging semantic knowledge to generate meaningful variations without explicit rules \citep{wu2024evolutionary}.
+
+This paradigm shift enables the exploration of unstructured search spaces and facilitates optimization across varying levels of abstraction \citep{novikov2025alphaevolve,lange2025shinkaevolve}.
+Prior work in LLM-driven EC has primarily targeted the \textit{solution level} (e.g., prompts \citep{guo2024connecting}, textual solutions \citep{lee2025evolving}, numerical parameters \citep{xu2025autoep}), \textit{function level} (e.g., heuristics \citep{romera2024mathematical,ye2024reevo,liu2024evolution}, reward functions \citep{ma2024eureka}), and \textit{program level} (e.g., search algorithms \citep{novikov2025alphaevolve,hottung2025vrpagent}, neural architectures \citep{liu2025alphago}, agent workflows \citep{zhang2025evoflow}). 
+
+In this work, \textit{we introduce \textit{agent skills} \citep{anthropic2025agentskills_blog} as a novel, integrated level of abstraction for evolutionary optimization.} Agent skills are organized folders of instructions, scripts, and resources, that an agent can discover and utilize. \textit{We find that this abstraction offers three distinct advantages for meta-level agent optimization.} First, by encapsulating instructions, resources, and scripts into a unified representation, skills enable the seamless co-evolution of different solution levels, overcoming the fragmented frameworks often seen in prior co-evolutionary approaches \citep{zhao2025understanding,cen2025beyond,xie2025co,guo2025nested}. Second, skills provide a modular interface for agentic harnesses, decoupling the optimization target from the core agent architecture to enhance stability. Third, this representation facilitates more agentic genetic operators: agents can flexibly inspect and selectively recombine components from ancestor skill directories, enabling more granular and context-aware evolutionary updates.
